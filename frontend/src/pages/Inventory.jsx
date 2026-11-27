@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Boxes, Building2, CircleAlert, PackageCheck, Pencil, Plus, Search } from 'lucide-react';
+import { ArrowRightLeft, BookOpen, Boxes, Building2, CircleAlert, PackageCheck, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
 import { usePagination, useScope } from '../hooks';
@@ -7,20 +7,25 @@ import { stockStatus } from '../data/operations';
 import StatCard from '../components/ui/StatCard';
 import StatusBadge from '../components/ui/StatusBadge';
 import Modal from '../components/ui/Modal';
+import ConfirmDialog from '../components/ui/ConfirmDialog';
+import { LedgerPanel, TransfersPanel, WastagePanel } from '../components/inventory/StockOps';
 import Pagination from '../components/ui/Pagination';
 import { EmptyState, Field, PageHeader } from '../components/ui/misc';
 
 const EMPTY_ITEM = { name: '', category: 'Produce', quantity: '0', unit: 'kg', minimum: '5', branchId: '' };
 const CATEGORIES = ['Produce', 'Dairy', 'Protein', 'Grains', 'Pantry', 'Beverages', 'Packaging'];
+const TABS = [['levels', 'Stock levels', Boxes], ['ledger', 'Stock ledger', BookOpen], ['transfers', 'Transfers', ArrowRightLeft], ['wastage', 'Wastage', Trash2]];
 
 export default function Inventory() {
-  const { branches, inventory: items, addInventoryItem, updateInventoryItem, hasLiveData } = useData();
+  const { branches, inventory: items, addInventoryItem, updateInventoryItem, deleteInventoryItem, hasLiveData } = useData();
   const { scopeBranches, ids } = useScope();
   const toast = useToast();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('All');
   const [branch, setBranch] = useState('All');
   const [form, setForm] = useState(null);
+  const [tab, setTab] = useState('levels');
+  const [removing, setRemoving] = useState(null);
 
   const scopedItems = useMemo(() => items.filter((item) => ids.includes(item.branchId)), [items, ids]);
   const categories = [...new Set(scopedItems.map((item) => item.category))];
@@ -48,6 +53,12 @@ export default function Inventory() {
     } catch (error) { toast.error(error.message || 'Could not save inventory item.'); }
   };
 
+  const removeItem = async () => {
+    try { await deleteInventoryItem(removing.id); toast.success(`${removing.name} removed.`); }
+    catch (error) { toast.error(error.message || 'Could not remove this item.'); }
+    finally { setRemoving(null); }
+  };
+
   return (
     <>
       <PageHeader title="Inventory" subtitle="Track ingredient and supply levels by outlet"
@@ -55,6 +66,11 @@ export default function Inventory() {
 
       {!hasLiveData && <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-900">Showing sample inventory because the backend could not be reached. Changes will fail until the API reconnects.</div>}
 
+      <div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Inventory sections">{TABS.map(([key, label, Icon]) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium ${tab === key ? 'border-brand-300 bg-brand-50 text-brand-800' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}><Icon size={15} />{label}</button>)}</div>
+      {tab === 'ledger' && <LedgerPanel />}
+      {tab === 'transfers' && <TransfersPanel />}
+      {tab === 'wastage' && <WastagePanel />}
+      {tab === 'levels' && <>
       {(low.length > 0 || out.length > 0) && <div className="mb-5 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3">
         <CircleAlert size={18} className="mt-0.5 shrink-0 text-amber-700" />
         <div><p className="text-sm font-semibold text-amber-900">Stock needs attention</p><p className="mt-0.5 text-xs text-amber-800">{out.length ? `${out.length} out of stock` : ''}{out.length && low.length ? ' · ' : ''}{low.length ? `${low.length} below minimum` : ''}{(out.length || low.length) ? ` across ${new Set([...out, ...low].map((item) => item.branchId)).size} outlet(s)` : ''}.</p></div>
@@ -79,10 +95,13 @@ export default function Inventory() {
             <td className="td font-semibold text-slate-900">{item.name}</td><td className="td"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-700">{item.category}</span></td>
             <td className="td font-medium">{item.quantity} <span className="text-xs font-normal text-slate-500">{item.unit}</span></td>
             <td className="td text-slate-600">{item.minimum} {item.unit}</td><td className="td"><StatusBadge status={stockStatus(item)} /></td><td className="td text-slate-600">{branchName(item.branchId)}</td>
-            <td className="td"><button className="btn-ghost px-2.5 py-1.5 text-xs" onClick={() => setForm({ ...item, quantity: String(item.quantity), minimum: String(item.minimum) })}><Pencil size={14} /> Update stock</button></td>
+            <td className="td"><button className="btn-ghost px-2.5 py-1.5 text-xs" onClick={() => setForm({ ...item, quantity: String(item.quantity), minimum: String(item.minimum) })}><Pencil size={14} /> Update stock</button> <button className="icon-btn" aria-label={`Remove ${item.name}`} title="Remove item" onClick={() => setRemoving(item)}><Trash2 size={15} /></button></td>
           </tr>)}</tbody></table></div> : <EmptyState title="No inventory items found" text="Try changing your search or filters." />}
         <Pagination {...page} onChange={page.setPage} />
       </div>
+      </>}
+
+      <ConfirmDialog open={!!removing} title="Remove inventory item?" message={`Remove ${removing?.name || 'this item'} from this outlet? Items with purchase, order or transfer history cannot be removed; set their quantity to zero instead.`} confirmText="Remove" onConfirm={removeItem} onCancel={() => setRemoving(null)} />
 
       <Modal open={!!form} onClose={() => setForm(null)} size="md" title={form?.id ? 'Update inventory item' : 'Add inventory item'} subtitle="Changes are saved to the franchise database"
         footer={<><button className="btn-ghost" onClick={() => setForm(null)}>Cancel</button><button className="btn-primary" onClick={saveItem}>{form?.id ? 'Save stock update' : 'Add item'}</button></>}>

@@ -9,6 +9,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from hashlib import pbkdf2_hmac
+from types import SimpleNamespace
+import module2
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv('FRANCHISE_DB_PATH', ROOT / 'franchiseops.db'))
@@ -67,7 +69,7 @@ def init_db():
     if con.execute('SELECT COUNT(*) FROM suppliers').fetchone()[0]==0 and con.execute("SELECT 1 FROM branches WHERE id='b5'").fetchone():
         con.execute('INSERT INTO suppliers VALUES(?,?,?,?,?,?,?)',('sup-demo-b5','Sample Produce Co.','Demo Contact','9000000000','demo@supplier.invalid','b5','Active'))
     if con.execute('SELECT COUNT(*) FROM customer_feedback').fetchone()[0]==0 and con.execute("SELECT 1 FROM branches WHERE id='b5'").fetchone():
-        con.execute('INSERT INTO customer_feedback VALUES(?,?,?,?,?,?,?)',('fb-demo-b5','b5','Demo Customer',2,'Sample feedback: order arrived late and was not warm.',stamp(),'New'))
+        con.execute('INSERT INTO customer_feedback(id,branchId,customer,rating,comment,created_at,status) VALUES(?,?,?,?,?,?,?)',('fb-demo-b5','b5','Demo Customer',2,'Sample feedback: order arrived late and was not warm.',stamp(),'New'))
     con.commit()
     con.close()
 init_db()
@@ -90,7 +92,7 @@ class SupplierIn(BaseModel): name:str=Field(min_length=2,max_length=120); contac
 class PurchaseLineIn(BaseModel): inventoryId:str; quantity:float=Field(gt=0); unitCost:float=Field(ge=0)
 class PurchaseIn(BaseModel): supplierId:str; branchId:str; lines:list[PurchaseLineIn]
 class ExpenseIn(BaseModel): branchId:str; category:str=Field(min_length=2,max_length=80); description:str=Field(min_length=2,max_length=240); amount:float=Field(gt=0); spentOn:str
-class FeedbackIn(BaseModel): branchId:str; customer:str=Field(min_length=2,max_length=120); rating:int=Field(ge=1,le=5); comment:str=Field(min_length=2,max_length=1000)
+class FeedbackIn(BaseModel): branchId:str; customer:str=Field(min_length=2,max_length=120); rating:int=Field(ge=1,le=5); comment:str=Field(min_length=2,max_length=1000); kind:Literal['Review','Complaint']|None=None; category:str=Field(default='General',max_length=40)
 class AttendanceIn(BaseModel): employeeId:str; date:str; status:Literal['Present','Absent','Late','Half-day','On leave']; checkIn:str=''; checkOut:str=''
 class AlertStateIn(BaseModel): readIds:list[str]=Field(default_factory=list); dismissedIds:list[str]=Field(default_factory=list)
 
@@ -415,12 +417,18 @@ def update_inventory(item_id:str,body:InventoryIn,user=Depends(current_user)):
 
 @app.get('/api/recipes')
 def get_recipes(user=Depends(current_user)):
-    require(user,['Super Admin','Franchise Owner','Branch Manager']); allowed=allowed_branch_ids(user); data=rows('SELECT r.*,m.name AS menuName,b.name AS branchName FROM branch_recipes r JOIN menu_items m ON m.id=r.menu_item_id JOIN branches b ON b.id=r.branchId ORDER BY m.name,b.name,r.ingredient_name'); result={}
+    require(user,['Super Admin','Franchise Owner','Branch Manager']); allowed=allowed_branch_ids(user); data=rows('SELECT r.*,m.name AS menuName,m.price AS menuPrice,b.name AS branchName FROM branch_recipes r JOIN menu_items m ON m.id=r.menu_item_id JOIN branches b ON b.id=r.branchId ORDER BY m.name,b.name,r.ingredient_name'); result={}
     for item in data:
         if item['branchId'] in allowed:
             key=f"{item['menu_item_id']}:{item['branchId']}"
-            result.setdefault(key,{'menuItemId':item['menu_item_id'],'menuName':item['menuName'],'branchId':item['branchId'],'branchName':item['branchName'],'ingredients':[]})['ingredients'].append({'ingredientName':item['ingredient_name'],'quantityPerServing':item['quantity_per_serving'],'unit':item['unit']})
-    return list(result.values())
+            result.setdefault(key,{'menuItemId':item['menu_item_id'],'menuName':item['menuName'],'menuPrice':item['menuPrice'],'branchId':item['branchId'],'branchName':item['branchName'],'ingredients':[]})['ingredients'].append({'ingredientName':item['ingredient_name'],'quantityPerServing':item['quantity_per_serving'],'unit':item['unit']})
+    con=db()
+    for recipe in result.values():
+        cost=0.0
+        for line in recipe['ingredients']:
+            line['unitCost']=module2.unit_cost(con,recipe['branchId'],line['ingredientName'],line['unit']); cost+=line['unitCost']*line['quantityPerServing']
+        recipe['costPerServing']=round(cost,2)
+    con.close(); return list(result.values())
 @app.put('/api/recipes/{menu_item_id}/{branch_id}')
 def save_recipe(menu_item_id:str,branch_id:str,body:RecipeIn,user=Depends(current_user)):
     require(user,['Super Admin','Franchise Owner','Branch Manager'])
@@ -453,14 +461,15 @@ def get_purchases(user=Depends(current_user)):
     for p in found:
         d=dict(p)
         if d['branchId'] not in allowed: continue
-        d['lines']=[dict(x) for x in con.execute('SELECT pi.*,i.name AS itemName,i.unit FROM purchase_items pi JOIN inventory_items i ON i.id=pi.inventory_id WHERE pi.purchase_id=?',(d['id'],)).fetchall()]; result.append(d)
+        d['lines']=[dict(x) for x in con.execute('SELECT pi.*,i.name AS itemName,i.unit FROM purchase_items pi JOIN inventory_items i ON i.id=pi.inventory_id WHERE pi.purchase_id=?',(d['id'],)).fetchall()]; d['total']=round(sum(x['quantity']*x['unit_cost'] for x in d['lines']),2); result.append(d)
     con.close(); return result
 @app.post('/api/purchases')
 def add_purchase(body:PurchaseIn,user=Depends(current_user)):
     require(user,['Super Admin','Franchise Owner','Branch Manager']); scope(user,body.branchId)
     if not body.lines or len(body.lines)>50: raise HTTPException(422,'A purchase must contain between 1 and 50 lines')
-    con=db(); supplier=con.execute('SELECT branchId FROM suppliers WHERE id=?',(body.supplierId,)).fetchone()
+    con=db(); supplier=con.execute('SELECT branchId,status FROM suppliers WHERE id=?',(body.supplierId,)).fetchone()
     if not supplier or supplier['branchId']!=body.branchId: con.close(); raise HTTPException(422,'Choose a supplier assigned to this outlet')
+    if supplier['status']!='Active': con.close(); raise HTTPException(422,'This supplier is inactive')
     pid='PO-'+datetime.now().strftime('%y%m')+'-'+uuid4().hex[:6].upper(); con.execute('BEGIN IMMEDIATE'); con.execute('INSERT INTO purchases VALUES(?,?,?,?,?,?)',(pid,body.supplierId,body.branchId,'Draft',stamp(),None))
     for line in body.lines:
         item=con.execute('SELECT branchId FROM inventory_items WHERE id=?',(line.inventoryId,)).fetchone()
@@ -473,25 +482,32 @@ def receive_purchase(purchase_id:str,user=Depends(current_user)):
     if not purchase: con.close(); raise HTTPException(404,'Purchase not found')
     scope(user,purchase['branchId'])
     if purchase['status']!='Draft': con.close(); raise HTTPException(409,'Only draft purchases can be received')
-    con.execute('BEGIN IMMEDIATE'); lines=con.execute('SELECT * FROM purchase_items WHERE purchase_id=?',(purchase_id,)).fetchall()
+    con.execute('BEGIN IMMEDIATE')
+    if con.execute('SELECT status FROM purchases WHERE id=?',(purchase_id,)).fetchone()['status']!='Draft': con.rollback(); con.close(); raise HTTPException(409,'Only draft purchases can be received')
+    lines=con.execute('SELECT * FROM purchase_items WHERE purchase_id=?',(purchase_id,)).fetchall()
     for line in lines:
         con.execute('UPDATE inventory_items SET quantity=quantity+?,updated_at=? WHERE id=?',(line['quantity'],stamp(),line['inventory_id']))
         con.execute('INSERT INTO stock_movements VALUES(?,?,?,?,?,?)',(uuid4().hex,line['inventory_id'],line['quantity'],'Purchase receipt',purchase_id,stamp()))
-    con.execute("UPDATE purchases SET status='Received',received_at=? WHERE id=?",(stamp(),purchase_id)); con.commit(); con.close(); return {'id':purchase_id,'status':'Received'}
+    con.execute("UPDATE purchases SET status='Received',received_at=? WHERE id=?",(stamp(),purchase_id))
+    total=round(sum(l['quantity']*l['unit_cost'] for l in lines),2)
+    if total>0:
+        supplier=con.execute('SELECT name FROM suppliers WHERE id=?',(purchase['supplier_id'],)).fetchone()
+        con.execute('INSERT INTO expenses(id,branchId,category,description,amount,spent_on,created_by,reference_id) VALUES(?,?,?,?,?,?,?,?)',('exp-'+uuid4().hex[:10],purchase['branchId'],'Supplies',f"Stock purchase {purchase_id} · {supplier['name'] if supplier else 'supplier'}",total,datetime.now(timezone.utc).date().isoformat(),user['id'],purchase_id))
+    con.commit(); con.close(); return {'id':purchase_id,'status':'Received','total':total}
 
 @app.get('/api/expenses')
 def get_expenses(user=Depends(current_user)):
     require(user,['Super Admin','Franchise Owner','Branch Manager']); allowed=allowed_branch_ids(user); return [r for r in rows('SELECT * FROM expenses ORDER BY spent_on DESC') if r['branchId'] in allowed]
 @app.post('/api/expenses')
 def add_expense(body:ExpenseIn,user=Depends(current_user)):
-    require(user,['Super Admin','Franchise Owner','Branch Manager']); scope(user,body.branchId); d=model_data(body); eid='exp-'+uuid4().hex[:10]; con=db(); con.execute('INSERT INTO expenses VALUES(?,?,?,?,?,?,?)',(eid,d['branchId'],d['category'],d['description'].strip(),d['amount'],d['spentOn'],user['id'])); con.commit(); con.close(); return {'id':eid,**d}
+    require(user,['Super Admin','Franchise Owner','Branch Manager']); scope(user,body.branchId); d=model_data(body); module2.valid_day(d['spentOn'],'Expense date'); eid='exp-'+uuid4().hex[:10]; con=db(); con.execute('INSERT INTO expenses(id,branchId,category,description,amount,spent_on,created_by) VALUES(?,?,?,?,?,?,?)',(eid,d['branchId'],d['category'],d['description'].strip(),d['amount'],d['spentOn'],user['id'])); con.commit(); con.close(); return {'id':eid,**d}
 
 @app.get('/api/feedback')
 def get_feedback(user=Depends(current_user)):
     require(user,['Super Admin','Franchise Owner','Branch Manager']); allowed=allowed_branch_ids(user); return [r for r in rows('SELECT * FROM customer_feedback ORDER BY created_at DESC') if r['branchId'] in allowed]
 @app.post('/api/feedback')
 def add_feedback(body:FeedbackIn,user=Depends(current_user)):
-    scope(user,body.branchId); d=model_data(body); fid='fb-'+uuid4().hex[:10]; created=stamp(); con=db(); con.execute('INSERT INTO customer_feedback VALUES(?,?,?,?,?,?,?)',(fid,d['branchId'],d['customer'].strip(),d['rating'],d['comment'].strip(),created,'New')); con.execute('UPDATE branches SET rating=(SELECT ROUND(AVG(rating),1) FROM customer_feedback WHERE branchId=?) WHERE id=?',(d['branchId'],d['branchId'])); con.commit(); con.close(); return {'id':fid,**d,'created_at':created,'status':'New'}
+    scope(user,body.branchId); d=model_data(body); d['kind']=d['kind'] or ('Complaint' if d['rating']<=2 else 'Review'); fid='fb-'+uuid4().hex[:10]; created=stamp(); con=db(); con.execute('INSERT INTO customer_feedback(id,branchId,customer,rating,comment,created_at,status,kind,category) VALUES(?,?,?,?,?,?,?,?,?)',(fid,d['branchId'],d['customer'].strip(),d['rating'],d['comment'].strip(),created,'New',d['kind'],d['category'].strip() or 'General')); con.execute('UPDATE branches SET rating=(SELECT ROUND(AVG(rating),1) FROM customer_feedback WHERE branchId=?) WHERE id=?',(d['branchId'],d['branchId'])); con.commit(); con.close(); return {'id':fid,**d,'created_at':created,'status':'New'}
 
 @app.get('/api/attendance')
 def get_attendance(startDate:str|None=Query(default=None),endDate:str|None=Query(default=None),user=Depends(current_user)):
@@ -601,3 +617,5 @@ def recommendations(user=Depends(current_user)):
             branch_name=next((o['branchName'] for o in branch_sales),branch_id)
             signals.append({'id':'sales-drop:'+branch_id,'type':'Sales trend','severity':'warning','branchId':branch_id,'branch':branch_name,'title':f'Sales declined at {branch_name}','evidence':f"₹{current:,.0f} in the latest 7 days versus ₹{previous:,.0f} in the prior 7 days.",'recommendation':'Review order volume, opening hours and customer feedback before changing staffing or menu plans.'})
     con.close(); return {'generatedAt':stamp(),'mode':'rules','signals':signals}
+
+module2.register(app,SimpleNamespace(db=db,rows=rows,require=require,scope=scope,allowed_branch_ids=allowed_branch_ids,current_user=current_user,model_data=model_data))

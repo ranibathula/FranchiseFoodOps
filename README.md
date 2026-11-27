@@ -46,3 +46,39 @@ The seeded accounts and shared `demo1234` password are for local demonstrations 
 ## Milestone status
 
 The attached Milestone 1 deck describes the foundation modules and lists inventory, recipe management, suppliers, purchasing, expenses, customer feedback and broader analytics for Module 2. The project now includes those saved operations flows plus rules-based monitoring for low stock, demand, customer feedback and falling sales. Attendance and alert state are stored in the backend with branch and account scoping. Monitoring recommendations are advisory and do not place purchases or change operations automatically. No external LLM is configured.
+
+## Module 2 — Restaurant operations & performance analytics
+
+**Added in Module 2**
+
+| Roadmap item | Where |
+| --- | --- |
+| Inventory (create, update, delete, ledger) | *Inventory* page, `/api/inventory`, `/api/stock-movements` |
+| Recipes with cost per serving and food-cost % | *Operations & supply → Recipes* (full editor) |
+| Automatic stock deduction on order completion | `PATCH /api/orders/{id}/status` (transactional) |
+| Suppliers (add, edit, deactivate, delete) | *Operations & supply → Suppliers* |
+| Purchases (multi-line drafts, receive, cancel) | *Purchases*. Receiving adds stock **and books one `Supplies` expense** |
+| Expenses (add, edit, delete, filters) | *Expenses*. Purchase-created expenses are locked |
+| Customer feedback: reviews, complaints, categories, response and resolution | *Customer feedback* |
+| Stock transfers between outlets (all-or-nothing) | *Inventory → Transfers* (Super Admin / Franchise Owner) |
+| Wastage records, costed at latest purchase price | *Inventory → Wastage* |
+| Monthly revenue targets and expense budgets | *Performance → Set targets* |
+| Daily / weekly / monthly analytics with outlet comparison | *Performance* page, `GET /api/analytics/performance` |
+| Persisted daily metrics (for Module 3 agents) | `performance_metrics` table, `/api/analytics/metrics` |
+
+**Definitions used on the Performance page** (computed in SQL/Python, never by an LLM)
+
+* *Net sales* = order subtotal, excluding 5% GST and cancelled orders.
+* *Expenses* = recorded expenses, cash basis (rent/payroll count on the day paid, so use **Monthly** for margins).
+* *Profit* = net sales − expenses.
+
+**Demo data.** On first start (or on upgrade) a deterministic seeder adds ingredients for every live outlet, recipes, suppliers, 8 weeks of purchases, three months of expenses, 60 days of order history, feedback, wastage and targets. It never overwrites existing rows and runs once. Disable with `FRANCHISE_SEED_DEMO=0`.
+
+**Tests**
+
+```bash
+pip install pytest httpx
+python -m pytest backend -q   # uses a temporary database
+```
+
+Note: storage is SQLite, as in Module 1. The roadmap suggests MySQL; the SQL is portable but the connection code is not yet abstracted.

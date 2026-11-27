@@ -37,6 +37,7 @@ export function DataProvider({ children }) {
     setOrderStatus: async (id,status) => { await api(`/orders/${id}/status`,{method:'PATCH',body:JSON.stringify({status})}); setOrders(p=>p.map(x=>x.id===id?{...x,status}:x)); if(status==='Completed') { try { setInventory(await api('/inventory')); } catch { /* Stock data is restricted for staff accounts. */ } } },
     addInventoryItem: async (item) => { const x=await api('/inventory',{method:'POST',body:JSON.stringify(item)}); setInventory(p=>[x,...p]); return x; },
     updateInventoryItem: async (id,item) => { const x=await api(`/inventory/${id}`,{method:'PUT',body:JSON.stringify(item)}); setInventory(p=>p.map(v=>v.id===id?x:v)); return x; },
+    deleteInventoryItem: async (id) => { await api(`/inventory/${id}`,{method:'DELETE'}); setInventory(p=>p.filter(v=>v.id!==id)); },
     addUser: async (u) => { const x=await api('/users',{method:'POST',body:JSON.stringify({...u,password:u.password||'demo1234'})}); setUsers(p=>[x,...p]); return x; },
     updateUser: async (id,u) => { const x=await api(`/users/${id}`,{method:'PUT',body:JSON.stringify({...users.find(y=>y.id===id),...u,password:u.password||'demo1234'})}); setUsers(p=>p.map(y=>y.id===id?x:y)); return x; },
     deleteUser: async (id) => { await api(`/users/${id}`,{method:'DELETE'}); setUsers(p=>p.filter(x=>x.id!==id)); }
