@@ -24,7 +24,8 @@ export default function PurchasesTab({ records, suppliers, branchName, reload })
   const activeSuppliers = (branchId) => suppliers.filter((s) => s.branchId === branchId && s.status === 'Active');
   const stockAt = (branchId) => inventory.filter((i) => i.branchId === branchId);
   const total = useMemo(() => (form?.lines || []).reduce((sum, l) => sum + (Number(l.quantity) || 0) * (Number(l.unitCost) || 0), 0), [form]);
-  const blank = (branchId) => ({ inventoryId: stockAt(branchId)[0]?.id || '', quantity: '1', unitCost: '' });
+  const blank = (branchId) => ({ inventoryId: stockAt(branchId)[0]?.id || '', quantity: '1', unitCost: '', expiresOn: '' });
+  const todayIso = new Date().toISOString().slice(0, 10);
   const startNew = () => { const branchId = scopeBranches[0]?.id || ''; setForm({ branchId, supplierId: activeSuppliers(branchId)[0]?.id || '', lines: [blank(branchId)] }); };
   const changeBranch = (branchId) => setForm({ branchId, supplierId: activeSuppliers(branchId)[0]?.id || '', lines: [blank(branchId)] });
   const setLine = (i, patch) => setForm({ ...form, lines: form.lines.map((l, j) => j === i ? { ...l, ...patch } : l) });
@@ -35,7 +36,7 @@ export default function PurchasesTab({ records, suppliers, branchName, reload })
     if (new Set(form.lines.map((l) => l.inventoryId)).size !== form.lines.length) return toast.error('Each item can only appear once on a purchase.');
     setBusy(true);
     try {
-      await api('/purchases', { method: 'POST', body: JSON.stringify({ supplierId: form.supplierId, branchId: form.branchId, lines: form.lines.map((l) => ({ inventoryId: l.inventoryId, quantity: Number(l.quantity), unitCost: Number(l.unitCost) })) }) });
+      await api('/purchases', { method: 'POST', body: JSON.stringify({ supplierId: form.supplierId, branchId: form.branchId, lines: form.lines.map((l) => ({ inventoryId: l.inventoryId, quantity: Number(l.quantity), unitCost: Number(l.unitCost), expiresOn: l.expiresOn || null })) }) });
       toast.success('Draft purchase created.'); setForm(null); await reload();
     } catch (e) { toast.error(e.message || 'Could not create purchase.'); } finally { setBusy(false); }
   };
@@ -71,12 +72,13 @@ export default function PurchasesTab({ records, suppliers, branchName, reload })
             <Field label="Supplier" error={!activeSuppliers(form.branchId).length ? 'No active supplier at this outlet. Add one first.' : ''}><select className="input" value={form.supplierId} onChange={(e) => setForm({ ...form, supplierId: e.target.value })}>{activeSuppliers(form.branchId).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
           </div>
           <div>
-            <div className="mb-1 hidden grid-cols-[1fr_6rem_7rem_2.25rem] gap-2 text-xs font-semibold text-slate-600 sm:grid"><span>Item</span><span>Quantity</span><span>Unit cost (₹)</span><span /></div>
-            <div className="space-y-2">{form.lines.map((l, i) => { const item = stockAt(form.branchId).find((x) => x.id === l.inventoryId); return <div key={i} className="grid grid-cols-[1fr_5rem_6rem_2.25rem] items-center gap-2 sm:grid-cols-[1fr_6rem_7rem_2.25rem]">
+            <div className="mb-1 hidden grid-cols-[1fr_5rem_6rem_8.5rem_2.25rem] gap-2 text-xs font-semibold text-slate-600 sm:grid"><span>Item</span><span>Quantity</span><span>Unit cost (₹)</span><span>Expires (optional)</span><span /></div>
+            <div className="space-y-2">{form.lines.map((l, i) => { const item = stockAt(form.branchId).find((x) => x.id === l.inventoryId); return <div key={i} className="grid grid-cols-[1fr_5rem_6rem_2.25rem] items-center gap-2 sm:grid-cols-[1fr_5rem_6rem_8.5rem_2.25rem]">
               <select aria-label="Item" className="input" value={l.inventoryId} onChange={(e) => setLine(i, { inventoryId: e.target.value })}>{stockAt(form.branchId).map((x) => <option key={x.id} value={x.id}>{x.name} ({x.unit})</option>)}</select>
               <input aria-label={`Quantity${item ? ` in ${item.unit}` : ''}`} className="input" type="number" min="0" step="0.1" value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} />
               <input aria-label="Unit cost" className="input" type="number" min="0" step="0.01" placeholder="0.00" value={l.unitCost} onChange={(e) => setLine(i, { unitCost: e.target.value })} />
-              <button className="icon-btn" aria-label="Remove line" disabled={form.lines.length === 1} onClick={() => setForm({ ...form, lines: form.lines.filter((_, j) => j !== i) })}><X size={16} /></button></div>; })}</div>
+              <input aria-label="Expiry date" className="input order-5 col-span-4 sm:order-none sm:col-span-1" type="date" min={todayIso} value={l.expiresOn} onChange={(e) => setLine(i, { expiresOn: e.target.value })} />
+              <button className="icon-btn order-4 sm:order-none" aria-label="Remove line" disabled={form.lines.length === 1} onClick={() => setForm({ ...form, lines: form.lines.filter((_, j) => j !== i) })}><X size={16} /></button></div>; })}</div>
             <button className="btn-ghost mt-3 px-3 py-1.5 text-xs" onClick={() => setForm({ ...form, lines: [...form.lines, blank(form.branchId)] })}><Plus size={13} /> Add item</button>
           </div>
         </div>}

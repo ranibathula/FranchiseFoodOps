@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { api } from '../api';
 import { ArrowLeftRight, Building2, CalendarClock, Clock3, Eye, Pencil, Plus, Search, Trash2, UserCheck, Users as UsersIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
@@ -29,6 +30,16 @@ export default function Users() {
   const { shifts: shiftOptions, setShifts: setShiftOptions, staffProfiles: profileFields, setStaffProfiles: setProfileFields, employeeUpdates: localUpdates, setEmployeeUpdates: setLocalUpdates, previewEmployees: localAdded, setPreviewEmployees: setLocalAdded, hiddenEmployeeIds: localRemoved, setHiddenEmployeeIds: setLocalRemoved } = useOperationsPreview();
   const { scopeBranches, ids } = useScope();
   const toast = useToast();
+  const openOutlets = async (account) => {
+    setOutlets({ account, selected: [], loading: true });
+    try { const result = await api(`/users/${account.id}/branches`); setOutlets({ account, selected: result.branchIds, loading: false }); }
+    catch (error) { toast.error(error.message || 'Could not load outlets.'); setOutlets(null); }
+  };
+  const saveOutlets = async () => {
+    setOutlets((o) => ({ ...o, busy: true }));
+    try { await api(`/users/${outlets.account.id}/branches`, { method: 'PUT', body: JSON.stringify({ branchIds: outlets.selected }) }); toast.success('Outlet access updated.'); setOutlets(null); }
+    catch (error) { toast.error(error.message || 'Could not save outlets.'); setOutlets((o) => ({ ...o, busy: false })); }
+  };
   const [tab, setTab] = useState('team');
   const [query, setQuery] = useState('');
   const [branchFilter, setBranchFilter] = useState('All');
@@ -39,6 +50,7 @@ export default function Users() {
   const [profile, setProfile] = useState(null);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [shiftForm, setShiftForm] = useState(null);
+  const [outlets, setOutlets] = useState(null);
 
   const canEditStaff = role.canManageStaff;
   const previewOnly = !role.canManageUsers;
@@ -222,12 +234,20 @@ export default function Users() {
             <select className="input" value={accountRole} onChange={(event) => setAccountRole(event.target.value)}><option value="All">All roles</option>{USER_ROLES.map((name) => <option key={name}>{name}</option>)}</select>
           </div>
           <div className="overflow-x-auto"><table className="w-full min-w-[760px]"><thead><tr><th className="th">Account</th><th className="th">Role</th><th className="th">Branch</th><th className="th">Last login</th><th className="th">Status</th><th className="th">Actions</th></tr></thead>
-            <tbody className="divide-y divide-slate-100">{accountPage.slice.map((account) => <tr key={account.id} className="hover:bg-slate-50/70"><td className="td"><p className="font-semibold">{account.name}</p><p className="text-xs text-slate-500">{account.email}</p></td><td className="td">{account.role}</td><td className="td">{branchName(account.branchId)}</td><td className="td text-xs text-slate-500">{account.lastLogin}</td><td className="td"><StatusBadge status={account.status} /></td><td className="td"><div className="flex"><button className="icon-btn" title="Edit account" onClick={() => setForm({ open: true, employee: account })}><Pencil size={15} /></button><button className="icon-btn hover:!bg-red-50 hover:!text-red-600" title="Delete account" onClick={() => setRemoveTarget(account)}><Trash2 size={15} /></button></div></td></tr>)}</tbody>
+            <tbody className="divide-y divide-slate-100">{accountPage.slice.map((account) => <tr key={account.id} className="hover:bg-slate-50/70"><td className="td"><p className="font-semibold">{account.name}</p><p className="text-xs text-slate-500">{account.email}</p></td><td className="td">{account.role}</td><td className="td">{branchName(account.branchId)}</td><td className="td text-xs text-slate-500">{account.lastLogin}</td><td className="td"><StatusBadge status={account.status} /></td><td className="td"><div className="flex">{roleKey === 'super_admin' && account.role === 'Franchise Owner' && <button className="icon-btn" title="Choose which outlets this owner can access" aria-label={`Outlets for ${account.name}`} onClick={() => openOutlets(account)}><Building2 size={15} /></button>}<button className="icon-btn" title="Edit account" onClick={() => setForm({ open: true, employee: account })}><Pencil size={15} /></button><button className="icon-btn hover:!bg-red-50 hover:!text-red-600" title="Delete account" onClick={() => setRemoveTarget(account)}><Trash2 size={15} /></button></div></td></tr>)}</tbody>
           </table></div>
           {!accountPage.total && <EmptyState title="No accounts found" />}
           <Pagination {...accountPage} onChange={accountPage.setPage} />
         </div>
       )}
+
+      <Modal open={!!outlets} onClose={() => setOutlets(null)} size="md" title={`Outlets for ${outlets?.account.name || ''}`} subtitle="This owner sees and manages only the outlets ticked here. Changes apply immediately."
+        footer={<><span className="mr-auto self-center text-xs text-slate-500">{outlets?.selected.length || 0} selected</span><button className="btn-ghost" onClick={() => setOutlets(null)}>Cancel</button><button className="btn-primary" disabled={outlets?.busy || outlets?.loading} onClick={saveOutlets}>{outlets?.busy ? 'Saving…' : 'Save outlets'}</button></>}>
+        {outlets && (outlets.loading ? <p className="text-sm text-slate-500">Loading…</p> : <div className="grid gap-2 sm:grid-cols-2">{branches.map((branch) => <label key={branch.id} className={`flex cursor-pointer items-center gap-3 rounded-lg border p-3 text-sm ${outlets.selected.includes(branch.id) ? 'border-brand-300 bg-brand-50' : 'border-slate-200 hover:bg-slate-50'}`}>
+          <input type="checkbox" className="h-4 w-4 accent-brand-700" checked={outlets.selected.includes(branch.id)} onChange={() => setOutlets({ ...outlets, selected: outlets.selected.includes(branch.id) ? outlets.selected.filter((id) => id !== branch.id) : [...outlets.selected, branch.id] })} />
+          <span><span className="font-medium">{branch.name}</span><span className="block text-xs text-slate-500">{branch.city || branch.status}</span></span></label>)}</div>)}
+        {outlets && !outlets.loading && outlets.selected.length === 0 && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">With no outlets selected this owner will see no data after signing in.</p>}
+      </Modal>
 
       <UserFormModal open={form.open} user={form.employee} onClose={() => setForm({ open: false, employee: null })} onSave={saveEmployee}
         allowedRoles={tab === 'team' ? ['Branch Manager', 'Staff'] : USER_ROLES}

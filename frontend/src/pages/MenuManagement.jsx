@@ -21,11 +21,11 @@ function FoodImage({ item }) {
 export default function MenuManagement() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { role } = useAuth();
-  const { menu, branches, addMenuItem, updateMenuItem, deleteMenuItem } = useData();
+  const { menu, branches, addMenuItem, updateMenuItem, deleteMenuItem, hasLiveData } = useData();
   const toast = useToast();
   const loading = useFakeLoad();
   const can = role.canEditMenu;
-  const myBranches = role.scope === 'all' ? branches : branches.filter((b) => role.scope.includes(b.id));
+  const myBranches = hasLiveData || role.scope === 'all' ? branches : branches.filter((b) => role.scope.includes(b.id));
   const [q, setQ] = useState(''); const [cat, setCat] = useState('All'); const [branch, setBranch] = useState('All');
   const [form, setForm] = useState({ open: false, item: null });
   const [del, setDel] = useState(null);

@@ -27,8 +27,9 @@ export function useOutside(onClose) {
 // Branches visible to the current demo role.
 export function useScope() {
   const { role } = useAuth();
-  const { branches } = useData();
-  const scopeBranches = role.scope === 'all' ? branches : branches.filter((b) => role.scope.includes(b.id));
+  const { branches, hasLiveData } = useData();
+  // With a live backend the API has already limited branches to this user's outlets (owners can be assigned any set).
+  const scopeBranches = hasLiveData || role.scope === 'all' ? branches : branches.filter((b) => role.scope.includes(b.id));
   return { scopeBranches, ids: scopeBranches.map((b) => b.id) };
 }
 

@@ -217,6 +217,20 @@ export default function Performance() {
             {k.lowStockCount > 0 && <div className="border-t border-slate-100 px-5 py-3"><Link to="/monitoring" className="text-xs font-semibold text-brand-700 hover:underline"><Boxes size={13} className="mr-1 inline" />See reorder suggestions</Link></div>}
           </section>
         </div>
+        <section className="card mt-6">
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 px-5 py-4"><div><h2 className="font-semibold">Stock risk</h2><p className="text-xs text-slate-500">Expiry in the next 7 days · stock-count shrinkage in {periodLabel?.toLowerCase()}</p></div>
+            <Link to="/inventory?tab=expiry" className="text-xs font-semibold text-brand-700 hover:underline">Open expiry list</Link></div>
+          <div className="grid gap-4 p-5 lg:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-3 lg:col-span-1 lg:grid-cols-1">
+              <div className={`rounded-lg p-3 ${data.expiry.expiredLots ? 'bg-red-50' : 'bg-slate-50'}`}><p className="text-xs text-slate-600">Expired, still in stock</p><p className={`mt-1 text-lg font-bold ${data.expiry.expiredLots ? 'text-red-700' : ''}`}>{data.expiry.expiredLots} lots <span className="text-xs font-normal text-slate-500">· {fmtINR(data.expiry.expiredValue)}</span></p></div>
+              <div className={`rounded-lg p-3 ${data.expiry.expiringLots ? 'bg-amber-50' : 'bg-slate-50'}`}><p className="text-xs text-slate-600">Expiring within 7 days</p><p className={`mt-1 text-lg font-bold ${data.expiry.expiringLots ? 'text-amber-800' : ''}`}>{data.expiry.expiringLots} lots <span className="text-xs font-normal text-slate-500">· {fmtINR(data.expiry.expiringValue)}</span></p></div>
+              <Link to="/inventory?tab=count" className="rounded-lg bg-slate-50 p-3 hover:bg-slate-100"><p className="text-xs text-slate-600">Shrinkage found by stock counts</p><p className={`mt-1 text-lg font-bold ${data.stocktake.shrinkValue ? 'text-red-700' : ''}`}>{fmtINR(data.stocktake.shrinkValue)} <span className="text-xs font-normal text-slate-500">· {data.stocktake.counts} count{data.stocktake.counts === 1 ? '' : 's'}</span></p></Link>
+            </div>
+            <div className="lg:col-span-2">{data.expiry.items.length ? <ul className="divide-y divide-slate-100 rounded-lg border border-slate-100">{data.expiry.items.map((i) => <li key={i.batchId} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+              <div className="min-w-0"><p className="truncate font-medium">{i.itemName}</p><p className="text-xs text-slate-500">{scopeBranches.find((b) => b.id === i.branchId)?.short || i.branchId} · {i.quantity} {i.unit} · {fmtINR(i.value)}</p></div>
+              <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${i.status === 'Expired' ? 'bg-red-50 text-red-700 ring-red-200' : 'bg-amber-50 text-amber-800 ring-amber-200'}`}>{i.daysLeft < 0 ? `Expired ${-i.daysLeft}d ago` : i.daysLeft === 0 ? 'Expires today' : `${i.daysLeft}d left`}</span></li>)}</ul> : <EmptyState title="No expiry risk" text="No dated stock expires in the next 7 days." />}</div>
+          </div>
+        </section>
       </>}
       {canSetTargets && data && <TargetsModal open={targetsOpen} onClose={() => setTargetsOpen(false)} branches={scopeBranches.filter((b) => b.status !== 'Inactive')} month={data.to.slice(0, 7)} onSaved={load} />}
     </>

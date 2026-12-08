@@ -253,3 +253,228 @@ def test_expense_crud_and_validation(admin, manager):
 def test_recipes_report_cost_per_serving(admin):
     recipe = next(r for r in client.get('/api/recipes', headers=admin).json() if r['menuItemId'] == 'm9' and r['branchId'] == 'b1')
     assert recipe['costPerServing'] > 0 and recipe['menuPrice'] == 249
+
+
+# ================================================================== step 1: expiry & lots
+from datetime import timedelta  # noqa: E402
+
+
+def day(offset):
+    return (main.module2.today_utc() + timedelta(days=offset)).isoformat()
+
+
+def lots(item_id):
+    con = main.db()
+    rows = [dict(r) for r in con.execute('SELECT * FROM stock_batches WHERE inventory_id=? ORDER BY expires_on IS NULL,expires_on', (item_id,))]
+    con.close()
+    return rows
+
+
+def assert_lots_match_stock():
+    con = main.db()
+    bad = con.execute('''SELECT i.name,i.branchId,i.quantity,COALESCE(SUM(b.quantity),0) lots FROM inventory_items i LEFT JOIN stock_batches b ON b.inventory_id=i.id
+                         GROUP BY i.id HAVING ABS(i.quantity-COALESCE(SUM(b.quantity),0))>0.0001''').fetchall()
+    con.close()
+    assert not bad, [dict(r) for r in bad]
+
+
+def receive(headers, branch, item, qty, cost, expires):
+    supplier = next(s for s in client.get('/api/suppliers', headers=headers).json() if s['branchId'] == branch and s['status'] == 'Active')
+    po = client.post('/api/purchases', headers=headers, json={'supplierId': supplier['id'], 'branchId': branch, 'lines': [
+        {'inventoryId': item['id'], 'quantity': qty, 'unitCost': cost, 'expiresOn': expires}]})
+    assert po.status_code == 200, po.text
+    assert client.post(f"/api/purchases/{po.json()['id']}/receive", headers=headers).status_code == 200
+
+
+def test_past_expiry_is_rejected_and_received_lot_keeps_expiry_and_cost(admin):
+    item = client.post('/api/inventory', headers=admin, json={'name': 'Cream', 'category': 'Dairy', 'quantity': 0, 'unit': 'L', 'minimum': 2, 'branchId': 'b4'}).json()
+    sup = next(s for s in client.get('/api/suppliers', headers=admin).json() if s['branchId'] == 'b4' and s['status'] == 'Active')
+    bad = client.post('/api/purchases', headers=admin, json={'supplierId': sup['id'], 'branchId': 'b4', 'lines': [{'inventoryId': item['id'], 'quantity': 1, 'unitCost': 1, 'expiresOn': day(-1)}]})
+    assert bad.status_code == 422
+    assert client.post('/api/purchases', headers=admin, json={'supplierId': sup['id'], 'branchId': 'b4', 'lines': [{'inventoryId': item['id'], 'quantity': 1, 'unitCost': 1, 'expiresOn': 'soon'}]}).status_code == 422
+    receive(admin, 'b4', item, 8, 90, day(4))
+    assert [(l['quantity'], l['unit_cost'], l['expires_on'], l['source']) for l in lots(item['id'])] == [(8, 90, day(4), 'Purchase')]
+    assert_lots_match_stock()
+
+
+def test_stock_is_consumed_from_earliest_expiring_lot_first(admin):
+    item = client.post('/api/inventory', headers=admin, json={'name': 'Yoghurt', 'category': 'Dairy', 'quantity': 0, 'unit': 'kg', 'minimum': 1, 'branchId': 'b4'}).json()
+    receive(admin, 'b4', item, 5, 60, day(20))   # received first but expires later
+    receive(admin, 'b4', item, 5, 70, day(3))    # received second, expires sooner
+    r = client.post('/api/wastage', headers=admin, json={'inventoryId': item['id'], 'quantity': 6, 'reason': 'Spoiled'})
+    assert r.status_code == 200
+    by_expiry = {l['expires_on']: l['quantity'] for l in lots(item['id'])}
+    assert by_expiry == {day(3): 0, day(20): 4}
+    assert r.json()['cost'] == pytest.approx(5 * 70 + 1 * 60)  # costed from the lots actually used
+    assert_lots_match_stock()
+
+
+def test_expiry_list_and_write_off(admin, manager):
+    data = client.get('/api/expiry?days=7', headers=admin).json()
+    assert data['summary']['expiredLots'] > 0 and data['summary']['expiringLots'] > 0
+    assert all(i['status'] in {'Expired', 'Expiring soon'} and i['expiresOn'] <= day(7) for i in data['items'])
+    assert [i['expiresOn'] for i in data['items']] == sorted(i['expiresOn'] for i in data['items'])
+    # a manager only sees and acts on their own outlet
+    mine = client.get('/api/expiry', headers=manager).json()
+    assert {i['branchId'] for i in mine['items']} <= {'b5'}
+    assert client.get('/api/expiry?branchId=b1', headers=manager).status_code == 403
+    other = next(i for i in data['items'] if i['branchId'] != 'b5')
+    assert client.post(f"/api/expiry/{other['batchId']}/write-off", json={}, headers=manager).status_code == 403
+    # write off an expired lot as admin
+    target = next(i for i in data['items'] if i['status'] == 'Expired')
+    before = next(i for i in client.get('/api/inventory', headers=admin).json() if i['id'] == target['inventoryId'])['quantity']
+    r = client.post(f"/api/expiry/{target['batchId']}/write-off", json={'note': 'binned'}, headers=admin)
+    assert r.status_code == 200 and r.json()['quantity'] == pytest.approx(target['quantity'])
+    after = next(i for i in client.get('/api/inventory', headers=admin).json() if i['id'] == target['inventoryId'])['quantity']
+    assert after == pytest.approx(before - target['quantity'])
+    waste = next(w for w in client.get('/api/wastage', headers=admin).json() if w['id'] == r.json()['id'])
+    assert waste['reason'] == 'Expired' and waste['cost'] > 0
+    assert client.post(f"/api/expiry/{target['batchId']}/write-off", json={}, headers=admin).status_code == 409  # nothing left
+    assert_lots_match_stock()
+
+
+def test_transfer_carries_expiry_to_destination(admin):
+    item = client.post('/api/inventory', headers=admin, json={'name': 'Fresh cream', 'category': 'Dairy', 'quantity': 0, 'unit': 'L', 'minimum': 1, 'branchId': 'b2'}).json()
+    receive(admin, 'b2', item, 10, 120, day(5))
+    assert client.post('/api/stock-transfers', headers=admin, json={'fromInventoryId': item['id'], 'toBranchId': 'b3', 'quantity': 4}).status_code == 200
+    dest = inv_item(admin, 'b3', 'Fresh cream')
+    assert [(l['quantity'], l['expires_on'], l['unit_cost']) for l in lots(dest['id'])] == [(4, day(5), 120)]
+    assert [l['quantity'] for l in lots(item['id'])] == [6]
+    assert_lots_match_stock()
+
+
+def test_orders_and_manual_edits_keep_lots_in_step(admin):
+    order = client.post('/api/orders', headers=admin, json={'customer': 'Lot Test', 'phone': '9876543210', 'branchId': 'b6', 'type': 'Dine-in', 'payment': 'Cash',
+                                                           'lines': [{'itemId': 'm9', 'name': 'Margherita Pizza', 'price': 1, 'qty': 3}]}).json()
+    for status in ['Preparing', 'Ready', 'Completed']:
+        assert client.patch(f"/api/orders/{order['id']}/status", headers=admin, json={'status': status}).status_code == 200
+    item = inv_item(admin, 'b6', 'Onions')
+    body = {k: item[k] for k in ('name', 'category', 'unit', 'minimum', 'branchId')}
+    assert client.put(f"/api/inventory/{item['id']}", headers=admin, json={**body, 'quantity': item['quantity'] + 3}).status_code == 200
+    assert client.put(f"/api/inventory/{item['id']}", headers=admin, json={**body, 'quantity': 1}).status_code == 200
+    assert_lots_match_stock()
+
+
+def test_performance_reports_expiry_risk(admin):
+    data = client.get('/api/analytics/performance?range=weekly', headers=admin).json()
+    assert data['expiry']['expiringLots'] + data['expiry']['expiredLots'] > 0 and data['expiry']['items']
+
+
+# ================================================================== step 2: stocktake
+def test_stock_count_full_workflow(manager, admin):
+    created = client.post('/api/stock-counts', headers=manager, json={'branchId': 'b5', 'note': 'Month end'})
+    assert created.status_code == 200, created.text
+    cid = created.json()['id']
+    assert client.post('/api/stock-counts', headers=manager, json={'branchId': 'b5'}).status_code == 409  # one count at a time
+    assert client.post('/api/stock-counts', headers=manager, json={'branchId': 'b1'}).status_code == 403
+    detail = client.get(f'/api/stock-counts/{cid}', headers=manager).json()
+    assert detail['status'] == 'Draft' and detail['lines'] and all(l['systemQty'] is None and l['variance'] is None for l in detail['lines'])  # blind count
+    assert client.post(f'/api/stock-counts/{cid}/submit', headers=manager).status_code == 422  # nothing counted yet
+    assert client.put(f'/api/stock-counts/{cid}/lines', headers=manager, json={'lines': [{'inventoryId': 'nope', 'countedQty': 1}]}).status_code == 422
+    assert client.put(f'/api/stock-counts/{cid}/lines', headers=manager, json={'lines': [{'inventoryId': detail['lines'][0]['inventoryId'], 'countedQty': -1}]}).status_code == 422
+
+    paneer, flour, oil = (inv_item(manager, 'b5', n) for n in ('Paneer', 'All-purpose flour', 'Cooking oil'))
+    lines = [{'inventoryId': paneer['id'], 'countedQty': round(paneer['quantity'] - 1.5, 3)},   # short by 1.5 kg
+             {'inventoryId': flour['id'], 'countedQty': flour['quantity'] + 2},                  # 2 kg over
+             {'inventoryId': oil['id'], 'countedQty': oil['quantity']}]                          # exact
+    assert client.put(f'/api/stock-counts/{cid}/lines', headers=manager, json={'lines': lines}).json()['saved'] == 3
+    assert client.get(f'/api/stock-counts/{cid}', headers=manager).json()['itemsCounted'] == 3
+
+    result = client.post(f'/api/stock-counts/{cid}/submit', headers=manager).json()
+    assert result['status'] == 'Submitted' and result['adjusted'] == 2 and result['itemsCounted'] == 3
+    assert result['shrinkValue'] > 0 and result['varianceValue'] > -result['shrinkValue']  # the 2 kg gain offsets part of the loss
+    assert inv_item(manager, 'b5', 'Paneer')['quantity'] == pytest.approx(paneer['quantity'] - 1.5)
+    assert inv_item(manager, 'b5', 'All-purpose flour')['quantity'] == pytest.approx(flour['quantity'] + 2)
+    done = client.get(f'/api/stock-counts/{cid}', headers=manager).json()
+    assert result['varianceValue'] == pytest.approx(sum(l['varianceValue'] for l in done['lines'] if l['varianceValue'] is not None), abs=0.01)
+    row = next(l for l in done['lines'] if l['inventoryId'] == paneer['id'])
+    assert row['variance'] == pytest.approx(-1.5) and row['systemQty'] == pytest.approx(paneer['quantity']) and row['varianceValue'] < 0
+    ledger = client.get(f"/api/stock-movements?inventoryId={paneer['id']}", headers=manager).json()
+    assert ledger[0]['reason'] == 'Stocktake adjustment' and ledger[0]['referenceId'] == cid and ledger[0]['delta'] == pytest.approx(-1.5)
+    assert client.post(f'/api/stock-counts/{cid}/submit', headers=manager).status_code == 409
+    assert client.put(f'/api/stock-counts/{cid}/lines', headers=manager, json={'lines': lines}).status_code == 409
+    assert client.post(f'/api/stock-counts/{cid}/cancel', headers=manager).status_code == 409
+    assert client.get(f'/api/stock-counts/{cid}', headers=admin).status_code == 200  # admin can read any outlet's count
+    assert any(c['id'] == cid for c in client.get('/api/stock-counts', headers=manager).json())
+    assert_lots_match_stock()
+    perf = client.get('/api/analytics/performance?range=weekly&branchId=b5', headers=manager).json()
+    assert perf['stocktake']['counts'] >= 1 and perf['stocktake']['shrinkValue'] > 0
+
+
+def test_stock_count_cancel_and_guards(manager, staff, owner):
+    assert client.post('/api/stock-counts', headers=staff, json={'branchId': 'b5'}).status_code == 403
+    assert client.get('/api/stock-counts', headers=staff).status_code == 403
+    cid = client.post('/api/stock-counts', headers=manager, json={'branchId': 'b5'}).json()['id']
+    assert client.get(f'/api/stock-counts/{cid}', headers=owner).status_code == 403  # b5 is outside the owner's outlets
+    assert client.post(f'/api/stock-counts/{cid}/cancel', headers=manager).json()['status'] == 'Cancelled'
+    assert client.post(f'/api/stock-counts/{cid}/submit', headers=manager).status_code == 409
+    assert client.post('/api/stock-counts', headers=manager, json={'branchId': 'b5'}).status_code == 200  # a new count may start after cancelling
+
+
+def test_counted_items_cannot_be_deleted(admin):
+    item = client.post('/api/inventory', headers=admin, json={'name': 'Test thing', 'category': 'Pantry', 'quantity': 4, 'unit': 'kg', 'minimum': 1, 'branchId': 'b3'}).json()
+    assert_lots_match_stock()
+    cid = client.post('/api/stock-counts', headers=admin, json={'branchId': 'b3'}).json()['id']
+    client.post(f'/api/stock-counts/{cid}/cancel', headers=admin)
+    assert client.delete(f"/api/inventory/{item['id']}", headers=admin).status_code == 409  # it appears on a count record
+
+
+# ================================================================== step 3: owner -> outlets
+def new_owner(admin, email):
+    r = client.post('/api/users', headers=admin, json={'name': 'New Owner', 'email': email, 'phone': '9000000009', 'role': 'Franchise Owner', 'branchId': 'all', 'status': 'Active', 'password': 'Passw0rd!x'})
+    assert r.status_code == 200, r.text
+    login_r = client.post('/api/auth/login', json={'email': email, 'password': 'Passw0rd!x'})
+    return r.json()['id'], {'Authorization': 'Bearer ' + login_r.json()['token']}
+
+
+def test_existing_owner_keeps_original_four_outlets(owner):
+    assert {b['id'] for b in client.get('/api/branches', headers=owner).json()} == {'b1', 'b2', 'b3', 'b4'}
+
+
+def test_new_owner_has_no_outlets_until_assigned(admin):
+    uid, headers = new_owner(admin, 'owner2@example.test')
+    assert client.get('/api/branches', headers=headers).json() == []
+    assert client.get('/api/orders', headers=headers).json() == []
+    assert client.get('/api/analytics/performance', headers=headers).json()['scope'] == []
+    assert client.get('/api/inventory', headers=headers).json() == []
+    assert client.put('/api/targets/b5/2026-11', json={'revenueTarget': 1, 'expenseBudget': 1}, headers=headers).status_code == 403
+
+    assert client.put(f'/api/users/{uid}/branches', json={'branchIds': ['b5', 'b6']}, headers=admin).json()['branchIds'] == ['b5', 'b6']
+    assert {b['id'] for b in client.get('/api/branches', headers=headers).json()} == {'b5', 'b6'}
+    perf = client.get('/api/analytics/performance?range=weekly', headers=headers).json()
+    assert set(perf['scope']) == {'b5', 'b6'}
+    assert client.get('/api/analytics/performance?branchId=b1', headers=headers).status_code == 403
+    assert client.put('/api/targets/b6/2026-11', json={'revenueTarget': 10, 'expenseBudget': 1}, headers=headers).status_code == 200
+    assert client.post('/api/stock-counts', headers=headers, json={'branchId': 'b1'}).status_code == 403
+
+    # shrinking the list takes effect immediately, on the same login
+    client.put(f'/api/users/{uid}/branches', json={'branchIds': ['b6']}, headers=admin)
+    assert {b['id'] for b in client.get('/api/branches', headers=headers).json()} == {'b6'}
+    assert client.get('/api/analytics/performance?branchId=b5', headers=headers).status_code == 403
+    assert client.get(f'/api/users/{uid}/branches', headers=admin).json()['branchIds'] == ['b6']
+
+
+def test_only_super_admin_assigns_outlets_and_only_to_owners(admin, owner, manager):
+    owner_id = next(u['id'] for u in client.get('/api/users', headers=admin).json() if u['email'] == 'owner@franchiseops.ai')
+    for headers in (owner, manager):
+        assert client.put(f'/api/users/{owner_id}/branches', json={'branchIds': ['b1']}, headers=headers).status_code == 403
+        assert client.get(f'/api/users/{owner_id}/branches', headers=headers).status_code == 403
+    assert client.put(f'/api/users/{owner_id}/branches', json={'branchIds': ['b1', 'zz']}, headers=admin).status_code == 422
+    mgr_id = next(u['id'] for u in client.get('/api/users', headers=admin).json() if u['email'] == 'manager@franchiseops.ai')
+    assert client.put(f'/api/users/{mgr_id}/branches', json={'branchIds': ['b1']}, headers=admin).status_code == 422
+    assert client.put('/api/users/nobody/branches', json={'branchIds': []}, headers=admin).status_code == 404
+    assert client.get(f'/api/users/{owner_id}/branches', headers=admin).json()['branchIds'] == ['b1', 'b2', 'b3', 'b4']  # unchanged by failed calls
+
+
+def test_demoting_an_owner_clears_their_outlets(admin):
+    uid, _ = new_owner(admin, 'owner3@example.test')
+    client.put(f'/api/users/{uid}/branches', json={'branchIds': ['b1']}, headers=admin)
+    r = client.put(f'/api/users/{uid}', headers=admin, json={'name': 'Now Manager', 'email': 'owner3@example.test', 'phone': '9000000009', 'role': 'Branch Manager', 'branchId': 'b2', 'status': 'Active', 'password': 'Passw0rd!x'})
+    assert r.status_code == 200, r.text
+    con = main.db()
+    assert con.execute('SELECT COUNT(*) FROM owner_branches WHERE user_id=?', (uid,)).fetchone()[0] == 0
+    con.close()
+
+
+def test_lots_still_match_stock_at_the_end():
+    assert_lots_match_stock()

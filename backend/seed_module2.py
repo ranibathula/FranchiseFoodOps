@@ -111,7 +111,7 @@ def seed_module2(con):
                 unit = next(u for n, _, u, _, _, _ in INGREDIENTS if n == name)
                 qty = round(rng.uniform(6, 22) * SCALE[b], 1) if unit != 'pcs' else round(rng.uniform(80, 200) * SCALE[b])
                 cost = round(COST[(name, unit)] * rng.uniform(0.94, 1.08), 2)
-                con.execute('INSERT OR IGNORE INTO purchase_items VALUES(?,?,?,?,?)', (f'{pid}-{name[:4].lower()}', pid, inv[(b, name.lower(), unit.lower())], qty, cost))
+                con.execute('INSERT OR IGNORE INTO purchase_items(id,purchase_id,inventory_id,quantity,unit_cost) VALUES(?,?,?,?,?)', (f'{pid}-{name[:4].lower()}', pid, inv[(b, name.lower(), unit.lower())], qty, cost))
                 total += qty * cost
             con.execute('INSERT OR IGNORE INTO expenses(id,branchId,category,description,amount,spent_on,created_by,reference_id) VALUES(?,?,?,?,?,?,?,?)',
                         (f'exp-{pid}', b, 'Supplies', f'Stock purchase {pid}', round(total, 2), when.date().isoformat(), 'u1', pid))
@@ -119,7 +119,7 @@ def seed_module2(con):
         if b in ('b5', 'b6'):
             pid = f'PO-{today:%y%m}-{b.upper()}DRAFT'
             con.execute('INSERT OR IGNORE INTO purchases VALUES(?,?,?,?,?,?)', (pid, suppliers[b][-1], b, 'Draft', stamp, None))
-            con.execute('INSERT OR IGNORE INTO purchase_items VALUES(?,?,?,?,?)', (f'{pid}-1', pid, inv[(b, 'mozzarella', 'kg')], 10, COST[('Mozzarella', 'kg')]))
+            con.execute('INSERT OR IGNORE INTO purchase_items(id,purchase_id,inventory_id,quantity,unit_cost) VALUES(?,?,?,?,?)', (f'{pid}-1', pid, inv[(b, 'mozzarella', 'kg')], 10, COST[('Mozzarella', 'kg')]))
 
     # ---- recurring expenses for the current and two previous months
     first = today.replace(day=1)
@@ -204,5 +204,40 @@ def seed_module2(con):
             con.execute('INSERT OR IGNORE INTO performance_targets VALUES(?,?,?,?,?,?)', (b, month, round(base * growth / 1000) * 1000, round((spend or RENT[b] * 4) * 1.02 / 1000) * 1000, 'u1', stamp))
 
     con.execute('INSERT OR REPLACE INTO app_meta VALUES(?,?)', (FLAG, stamp))
+    con.commit()
+    return True
+
+
+EXTRAS_FLAG = 'module2_extras_seed'
+
+
+def seed_module2_extras(con):
+    """Expiry dates on perishable lots and two past stock counts, so the expiry and stocktake screens have data."""
+    if con.execute('SELECT 1 FROM app_meta WHERE key=?', (EXTRAS_FLAG,)).fetchone():
+        return False
+    live = [r['id'] for r in con.execute('SELECT id FROM branches') if r['id'] in ACTIVE_BRANCHES]
+    if not live:
+        return False
+    rng = random.Random(7)
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    marks = ','.join('?' for _ in live)
+    offsets = [-2, 1, 2, 3, 5, 9, 14, 21, 30, 30]
+    for lot in con.execute(f"""SELECT b.id FROM stock_batches b JOIN inventory_items i ON i.id=b.inventory_id
+            WHERE b.expires_on IS NULL AND b.quantity>0 AND i.category IN ('Produce','Dairy','Protein') AND i.branchId IN ({marks})""", live).fetchall():
+        con.execute('UPDATE stock_batches SET expires_on=? WHERE id=?', ((today + timedelta(days=rng.choice(offsets))).isoformat(), lot['id']))
+    for branch, shrink in (('b1', {'Paneer': 0.8, 'Chicken breast': 1.2, 'Cooking oil': 1.5}), ('b6', {'Mozzarella': 0.6, 'Milk': 2.0, 'Burger buns': 12})):
+        if branch not in live:
+            continue
+        cid = f'SC-{(now - timedelta(days=6)):%y%m}-{branch.upper()}H'
+        when = (now - timedelta(days=6)).isoformat()
+        con.execute("INSERT OR IGNORE INTO stock_counts VALUES(?,?,?,?,?,?,?,?)", (cid, branch, 'Submitted', 'Weekly count', 'u1', when, 'u1', when))
+        for item in con.execute('SELECT * FROM inventory_items WHERE branchId=? ORDER BY name LIMIT 10', (branch,)).fetchall():
+            loss = shrink.get(item['name'], 0)
+            cost = COST.get((item['name'], item['unit']), 0)
+            counted = item['quantity']
+            con.execute('INSERT OR IGNORE INTO stock_count_lines VALUES(?,?,?,?,?,?,?,?,?)',
+                        (cid, item['id'], item['name'], item['unit'], round(counted + loss, 2), counted, -loss, cost, round(-loss * cost, 2)))
+    con.execute('INSERT OR REPLACE INTO app_meta VALUES(?,?)', (EXTRAS_FLAG, now.isoformat()))
     con.commit()
     return True

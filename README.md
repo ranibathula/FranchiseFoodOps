@@ -82,3 +82,19 @@ python -m pytest backend -q   # uses a temporary database
 ```
 
 Note: storage is SQLite, as in Module 1. The roadmap suggests MySQL; the SQL is portable but the connection code is not yet abstracted.
+
+### Module 2 follow-ups: expiry & lots, stock counts, owner outlets
+
+**Expiry dates and stock lots.** Every delivery, opening balance, transfer and adjustment is tracked as a *lot*. Enter an optional expiry date on each purchase line; receiving the purchase creates a dated lot at that cost.
+* Stock is always used from the **earliest-expiring lot first** (orders, wastage, transfers, manual decreases and stock counts). Undated lots are used last.
+* *Inventory → Expiry* lists expired and soon-to-expire lots with value at cost, and **Write off** records the lot as costed wastage in one step. A red badge on the tab shows lots expired or expiring within 3 days.
+* Transfers carry each lot's expiry and cost to the destination outlet.
+* The Performance page has a *Stock risk* section. `GET /api/expiry` serves the same data to Module 3's Inventory Agent.
+* Invariant (covered by tests): the lots of an item always add up to its stock quantity.
+
+**Stock counts (stocktake).** *Inventory → Stock count*: start a count for an outlet (one in progress per outlet), enter what is on the shelves (the system quantity is hidden until you submit), save progress, then submit. Submitting sets stock to the counted quantity, logs a `Stocktake adjustment` in the ledger and stores the variance and its value at purchase cost. Items you did not count are left alone. Submitted counts feed *shrinkage* on the Performance page.
+
+**Franchise Owner → outlets.** Owners are no longer hard-wired to four outlets. A Super Admin picks each owner's outlets under *Staff Management → User accounts → (building icon)*. The change applies on the owner's very next request. New owners start with no outlets, and existing owners keep their original four on upgrade. API: `GET/PUT /api/users/{id}/branches` (Super Admin only).
+
+Upgrading an existing database is automatic: new tables and columns are added, lots are created from current stock, and the owner mapping is back-filled. Demo expiry dates and two past stock counts are seeded once (same `FRANCHISE_SEED_DEMO=0` switch).
+

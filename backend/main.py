@@ -89,7 +89,7 @@ class InventoryIn(BaseModel): name:str=Field(min_length=2,max_length=120); categ
 class RecipeLineIn(BaseModel): ingredientName:str=Field(min_length=2,max_length=120); quantityPerServing:float=Field(gt=0); unit:str=Field(min_length=1,max_length=20)
 class RecipeIn(BaseModel): menuItemId:str; ingredients:list[RecipeLineIn]
 class SupplierIn(BaseModel): name:str=Field(min_length=2,max_length=120); contact:str=Field(min_length=2,max_length=120); phone:str=Field(min_length=7,max_length=20); email:str=''; branchId:str; status:Literal['Active','Inactive']='Active'
-class PurchaseLineIn(BaseModel): inventoryId:str; quantity:float=Field(gt=0); unitCost:float=Field(ge=0)
+class PurchaseLineIn(BaseModel): inventoryId:str; quantity:float=Field(gt=0); unitCost:float=Field(ge=0); expiresOn:str|None=None
 class PurchaseIn(BaseModel): supplierId:str; branchId:str; lines:list[PurchaseLineIn]
 class ExpenseIn(BaseModel): branchId:str; category:str=Field(min_length=2,max_length=80); description:str=Field(min_length=2,max_length=240); amount:float=Field(gt=0); spentOn:str
 class FeedbackIn(BaseModel): branchId:str; customer:str=Field(min_length=2,max_length=120); rating:int=Field(ge=1,le=5); comment:str=Field(min_length=2,max_length=1000); kind:Literal['Review','Complaint']|None=None; category:str=Field(default='General',max_length=40)
@@ -107,14 +107,17 @@ def current_user(authorization:str|None=Header(default=None)):
     con=db(); row=con.execute("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>? AND u.status='Active'",(authorization[7:],stamp())).fetchone(); con.execute('DELETE FROM sessions WHERE expires_at<=?',(stamp(),)); con.commit(); con.close()
     if not row: raise HTTPException(401,'Session expired; sign in again')
     return user_dict(row)
+def owner_ids(user):
+    con=db(); ids=[r[0] for r in con.execute('SELECT branch_id FROM owner_branches WHERE user_id=? ORDER BY branch_id',(user['id'],))]; con.close(); return ids
+def qmarks(ids): return ','.join('?' for _ in ids)
 def scope(user, branch_id):
     if user['role']=='Super Admin': return
-    if user['role']=='Franchise Owner' and branch_id in {'b1','b2','b3','b4'}: return
+    if user['role']=='Franchise Owner' and branch_id in owner_ids(user): return
     if user.get('branchId')==branch_id: return
     raise HTTPException(403,'You do not have access to this branch')
 def allowed_branch_ids(user):
     if user['role']=='Super Admin': return {r['id'] for r in rows('SELECT id FROM branches')}
-    if user['role']=='Franchise Owner': return {'b1','b2','b3','b4'}
+    if user['role']=='Franchise Owner': return set(owner_ids(user))
     return {user.get('branchId')}
 def validate_user_assignment(user, role, branch_id):
     allowed_roles={'Super Admin','Franchise Owner','Branch Manager','Staff'}
@@ -164,7 +167,7 @@ def logout(authorization:str|None=Header(default=None)):
 @app.get('/api/branches')
 def get_branches(user=Depends(current_user)):
     if user['role']=='Super Admin': return rows('SELECT * FROM branches ORDER BY name')
-    if user['role']=='Franchise Owner': return rows("SELECT * FROM branches WHERE id IN ('b1','b2','b3','b4') ORDER BY name")
+    if user['role']=='Franchise Owner': ids=owner_ids(user); return rows(f"SELECT * FROM branches WHERE id IN ({qmarks(ids)}) ORDER BY name",ids)
     return rows('SELECT * FROM branches WHERE id=?',(user['branchId'],))
 @app.post('/api/branches')
 def add_branch(body:BranchIn,user=Depends(current_user)):
@@ -223,7 +226,7 @@ def delete_menu(item_id:str,user=Depends(current_user)):
 @app.get('/api/users')
 def get_users(user=Depends(current_user)):
     if user['role']=='Super Admin': return rows('SELECT * FROM users ORDER BY name',convert=user_dict)
-    if user['role']=='Franchise Owner': return rows("SELECT * FROM users WHERE role IN ('Branch Manager','Staff') AND branchId IN ('b1','b2','b3','b4') ORDER BY name",convert=user_dict)
+    if user['role']=='Franchise Owner': ids=owner_ids(user); return rows(f"SELECT * FROM users WHERE role IN ('Branch Manager','Staff') AND branchId IN ({qmarks(ids)}) ORDER BY name",ids,convert=user_dict)
     if user['role']=='Branch Manager': return rows("SELECT * FROM users WHERE role IN ('Branch Manager','Staff') AND branchId=? ORDER BY name",(user['branchId'],),convert=user_dict)
     return rows('SELECT * FROM users WHERE id=?',(user['id'],),convert=user_dict)
 @app.post('/api/users')
@@ -238,7 +241,9 @@ def update_user(item_id:str,body:UserIn,user=Depends(current_user)):
     if not existing: con.close(); raise HTTPException(404,'User not found')
     if user['role']=='Franchise Owner' and (existing['role'] not in {'Branch Manager','Staff'} or existing['branchId'] not in allowed_branch_ids(user)):
         con.close(); raise HTTPException(403,'You cannot edit this user')
-    cur=con.execute('UPDATE users SET name=?,email=?,phone=?,role=?,branchId=?,status=? WHERE id=?',(d['name'],d['email'].lower(),d['phone'],d['role'],d['branchId'],d['status'],item_id)); con.commit(); row=con.execute('SELECT * FROM users WHERE id=?',(item_id,)).fetchone(); con.close()
+    cur=con.execute('UPDATE users SET name=?,email=?,phone=?,role=?,branchId=?,status=? WHERE id=?',(d['name'],d['email'].lower(),d['phone'],d['role'],d['branchId'],d['status'],item_id))
+    if d['role']!='Franchise Owner': con.execute('DELETE FROM owner_branches WHERE user_id=?',(item_id,))
+    con.commit(); row=con.execute('SELECT * FROM users WHERE id=?',(item_id,)).fetchone(); con.close()
     if not cur.rowcount: raise HTTPException(404,'User not found')
     return user_dict(row)
 @app.delete('/api/users/{item_id}')
@@ -256,7 +261,7 @@ def delete_user(item_id:str,user=Depends(current_user)):
 def get_orders(user=Depends(current_user)):
     con=db()
     if user['role']=='Super Admin': found=con.execute('SELECT * FROM orders ORDER BY date DESC').fetchall()
-    elif user['role']=='Franchise Owner': found=con.execute("SELECT * FROM orders WHERE branchId IN ('b1','b2','b3','b4') ORDER BY date DESC").fetchall()
+    elif user['role']=='Franchise Owner': ids=owner_ids(user); found=con.execute(f"SELECT * FROM orders WHERE branchId IN ({qmarks(ids)}) ORDER BY date DESC",ids).fetchall()
     else: found=con.execute('SELECT * FROM orders WHERE branchId=? ORDER BY date DESC',(user['branchId'],)).fetchall()
     result=[]
     for row in found:
@@ -268,7 +273,7 @@ def dashboard(period:str=Query(default='daily',alias='range'),user=Depends(curre
     now=datetime.now().astimezone(); today=now.date(); start=(today-timedelta(days=6) if period=='daily' else today-timedelta(days=55) if period=='weekly' else today.replace(day=1))
     con=db()
     if user['role']=='Super Admin': branches=[dict(r) for r in con.execute('SELECT * FROM branches').fetchall()]
-    elif user['role']=='Franchise Owner': branches=[dict(r) for r in con.execute("SELECT * FROM branches WHERE id IN ('b1','b2','b3','b4')").fetchall()]
+    elif user['role']=='Franchise Owner': ids_=owner_ids(user); branches=[dict(r) for r in con.execute(f"SELECT * FROM branches WHERE id IN ({qmarks(ids_)})",ids_).fetchall()]
     else: branches=[dict(r) for r in con.execute('SELECT * FROM branches WHERE id=?',(user['branchId'],)).fetchall()]
     ids=[b['id'] for b in branches]
     if not ids: con.close(); return {'revenue':0,'totalOrders':0,'active':0,'rating':0,'orders':[],'sales':[],'topItems':[],'activities':[]}
@@ -309,7 +314,7 @@ def dashboard(period:str=Query(default='daily',alias='range'),user=Depends(curre
 def assistant_ask(body:QuestionIn,user=Depends(current_user)):
     q=body.question.strip().lower(); con=db()
     if user['role']=='Super Admin': branches=[dict(r) for r in con.execute('SELECT * FROM branches').fetchall()]
-    elif user['role']=='Franchise Owner': branches=[dict(r) for r in con.execute("SELECT * FROM branches WHERE id IN ('b1','b2','b3','b4')").fetchall()]
+    elif user['role']=='Franchise Owner': ids_=owner_ids(user); branches=[dict(r) for r in con.execute(f"SELECT * FROM branches WHERE id IN ({qmarks(ids_)})",ids_).fetchall()]
     else: branches=[dict(r) for r in con.execute('SELECT * FROM branches WHERE id=?',(user['branchId'],)).fetchall()]
     ids=[b['id'] for b in branches]; marks=','.join('?' for _ in ids)
     orders=[dict(r) for r in con.execute(f'SELECT * FROM orders WHERE branchId IN ({marks}) ORDER BY date DESC',ids).fetchall()] if ids else []
@@ -395,7 +400,7 @@ def set_status(order_id:str,body:StatusIn,user=Depends(current_user)):
                 if stock['quantity']<needed:
                     con.rollback(); con.close(); raise HTTPException(409,f"Not enough {ingredient['ingredient_name']} to complete this order")
                 con.execute('UPDATE inventory_items SET quantity=quantity-?,updated_at=? WHERE id=?',(needed,stamp(),stock['id']))
-                con.execute('INSERT INTO stock_movements VALUES(?,?,?,?,?,?)',(uuid4().hex,stock['id'],-needed,'Order consumption',order_id,stamp()))
+                con.execute('INSERT INTO stock_movements VALUES(?,?,?,?,?,?)',(uuid4().hex,stock['id'],-needed,'Order consumption',order_id,stamp())); module2.consume_batches(con,stock['id'],needed)
     con.execute('UPDATE orders SET status=? WHERE id=?',(body.status,order_id)); con.commit(); con.close(); return {'id':order_id,'status':body.status}
 
 @app.get('/api/inventory')
@@ -404,7 +409,9 @@ def get_inventory(user=Depends(current_user)):
     ids=allowed_branch_ids(user); return rows('SELECT * FROM inventory_items ORDER BY name',convert=None) if user['role']=='Super Admin' else [r for r in rows('SELECT * FROM inventory_items ORDER BY name') if r['branchId'] in ids]
 @app.post('/api/inventory')
 def add_inventory(body:InventoryIn,user=Depends(current_user)):
-    require(user,['Super Admin','Franchise Owner','Branch Manager']); scope(user,body.branchId); d=model_data(body); iid='inv-'+uuid4().hex[:10]; con=db(); con.execute('INSERT INTO inventory_items VALUES(?,?,?,?,?,?,?,?)',(iid,d['name'].strip(),d['category'],d['quantity'],d['unit'].strip(),d['minimum'],d['branchId'],stamp())); con.execute('INSERT INTO stock_movements VALUES(?,?,?,?,?,?)',(uuid4().hex,iid,d['quantity'],'Opening stock',None,stamp())); con.commit(); con.close(); return {'id':iid,**d}
+    require(user,['Super Admin','Franchise Owner','Branch Manager']); scope(user,body.branchId); d=model_data(body); iid='inv-'+uuid4().hex[:10]; con=db(); con.execute('INSERT INTO inventory_items VALUES(?,?,?,?,?,?,?,?)',(iid,d['name'].strip(),d['category'],d['quantity'],d['unit'].strip(),d['minimum'],d['branchId'],stamp())); con.execute('INSERT INTO stock_movements VALUES(?,?,?,?,?,?)',(uuid4().hex,iid,d['quantity'],'Opening stock',None,stamp()))
+    if d['quantity']>0: module2.add_batch(con,iid,d['quantity'],0,None,'Opening')
+    con.commit(); con.close(); return {'id':iid,**d}
 @app.put('/api/inventory/{item_id}')
 def update_inventory(item_id:str,body:InventoryIn,user=Depends(current_user)):
     require(user,['Super Admin','Franchise Owner','Branch Manager']); d=model_data(body); con=db(); old=con.execute('SELECT * FROM inventory_items WHERE id=?',(item_id,)).fetchone()
@@ -412,7 +419,10 @@ def update_inventory(item_id:str,body:InventoryIn,user=Depends(current_user)):
     scope(user,old['branchId'])
     if d['branchId']!=old['branchId']: con.close(); raise HTTPException(400,'Move stock by creating an item at the destination branch')
     delta=d['quantity']-old['quantity']; con.execute('UPDATE inventory_items SET name=?,category=?,quantity=?,unit=?,minimum=?,updated_at=? WHERE id=?',(d['name'].strip(),d['category'],d['quantity'],d['unit'].strip(),d['minimum'],stamp(),item_id))
-    if delta: con.execute('INSERT INTO stock_movements VALUES(?,?,?,?,?,?)',(uuid4().hex,item_id,delta,'Manual adjustment',None,stamp()))
+    if delta:
+        con.execute('INSERT INTO stock_movements VALUES(?,?,?,?,?,?)',(uuid4().hex,item_id,delta,'Manual adjustment',None,stamp()))
+        if delta<0: module2.consume_batches(con,item_id,-delta)
+        else: module2.add_batch(con,item_id,delta,0,None,'Adjustment')
     con.commit(); con.close(); return {'id':item_id,**d}
 
 @app.get('/api/recipes')
@@ -467,6 +477,7 @@ def get_purchases(user=Depends(current_user)):
 def add_purchase(body:PurchaseIn,user=Depends(current_user)):
     require(user,['Super Admin','Franchise Owner','Branch Manager']); scope(user,body.branchId)
     if not body.lines or len(body.lines)>50: raise HTTPException(422,'A purchase must contain between 1 and 50 lines')
+    for line in body.lines: module2.check_expiry_date(line.expiresOn)
     con=db(); supplier=con.execute('SELECT branchId,status FROM suppliers WHERE id=?',(body.supplierId,)).fetchone()
     if not supplier or supplier['branchId']!=body.branchId: con.close(); raise HTTPException(422,'Choose a supplier assigned to this outlet')
     if supplier['status']!='Active': con.close(); raise HTTPException(422,'This supplier is inactive')
@@ -474,7 +485,7 @@ def add_purchase(body:PurchaseIn,user=Depends(current_user)):
     for line in body.lines:
         item=con.execute('SELECT branchId FROM inventory_items WHERE id=?',(line.inventoryId,)).fetchone()
         if not item or item['branchId']!=body.branchId: con.rollback(); con.close(); raise HTTPException(422,'Purchase items must belong to the selected outlet')
-        con.execute('INSERT INTO purchase_items VALUES(?,?,?,?,?)',(uuid4().hex,pid,line.inventoryId,line.quantity,line.unitCost))
+        con.execute('INSERT INTO purchase_items(id,purchase_id,inventory_id,quantity,unit_cost,expires_on) VALUES(?,?,?,?,?,?)',(uuid4().hex,pid,line.inventoryId,line.quantity,line.unitCost,line.expiresOn))
     con.commit(); con.close(); return {'id':pid,'supplierId':body.supplierId,'branchId':body.branchId,'status':'Draft'}
 @app.post('/api/purchases/{purchase_id}/receive')
 def receive_purchase(purchase_id:str,user=Depends(current_user)):
@@ -488,6 +499,7 @@ def receive_purchase(purchase_id:str,user=Depends(current_user)):
     for line in lines:
         con.execute('UPDATE inventory_items SET quantity=quantity+?,updated_at=? WHERE id=?',(line['quantity'],stamp(),line['inventory_id']))
         con.execute('INSERT INTO stock_movements VALUES(?,?,?,?,?,?)',(uuid4().hex,line['inventory_id'],line['quantity'],'Purchase receipt',purchase_id,stamp()))
+        module2.add_batch(con,line['inventory_id'],line['quantity'],line['unit_cost'],line['expires_on'],'Purchase',purchase_id)
     con.execute("UPDATE purchases SET status='Received',received_at=? WHERE id=?",(stamp(),purchase_id))
     total=round(sum(l['quantity']*l['unit_cost'] for l in lines),2)
     if total>0:

@@ -1,5 +1,7 @@
-import { useMemo, useState } from 'react';
-import { ArrowRightLeft, BookOpen, Boxes, Building2, CircleAlert, PackageCheck, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { api } from '../api';
+import { ArrowRightLeft, BookOpen, Boxes, CalendarClock, ClipboardCheck, Building2, CircleAlert, PackageCheck, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
 import { usePagination, useScope } from '../hooks';
@@ -9,12 +11,13 @@ import StatusBadge from '../components/ui/StatusBadge';
 import Modal from '../components/ui/Modal';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import { LedgerPanel, TransfersPanel, WastagePanel } from '../components/inventory/StockOps';
+import { ExpiryPanel, StockCountPanel } from '../components/inventory/ExpiryCount';
 import Pagination from '../components/ui/Pagination';
 import { EmptyState, Field, PageHeader } from '../components/ui/misc';
 
 const EMPTY_ITEM = { name: '', category: 'Produce', quantity: '0', unit: 'kg', minimum: '5', branchId: '' };
 const CATEGORIES = ['Produce', 'Dairy', 'Protein', 'Grains', 'Pantry', 'Beverages', 'Packaging'];
-const TABS = [['levels', 'Stock levels', Boxes], ['ledger', 'Stock ledger', BookOpen], ['transfers', 'Transfers', ArrowRightLeft], ['wastage', 'Wastage', Trash2]];
+const TABS = [['levels', 'Stock levels', Boxes], ['expiry', 'Expiry', CalendarClock], ['count', 'Stock count', ClipboardCheck], ['ledger', 'Stock ledger', BookOpen], ['transfers', 'Transfers', ArrowRightLeft], ['wastage', 'Wastage', Trash2]];
 
 export default function Inventory() {
   const { branches, inventory: items, addInventoryItem, updateInventoryItem, deleteInventoryItem, hasLiveData } = useData();
@@ -24,7 +27,13 @@ export default function Inventory() {
   const [category, setCategory] = useState('All');
   const [branch, setBranch] = useState('All');
   const [form, setForm] = useState(null);
-  const [tab, setTab] = useState('levels');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab');
+  const tab = TABS.some(([key]) => key === requestedTab) ? requestedTab : 'levels';
+  const setTab = (key) => setSearchParams(key === 'levels' ? {} : { tab: key });
+  const [expiryCount, setExpiryCount] = useState(0);
+  const loadExpiryCount = () => api('/expiry?days=3').then((r) => setExpiryCount(r.summary.expiredLots + r.summary.expiringLots)).catch(() => setExpiryCount(0));
+  useEffect(() => { loadExpiryCount(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [removing, setRemoving] = useState(null);
 
   const scopedItems = useMemo(() => items.filter((item) => ids.includes(item.branchId)), [items, ids]);
@@ -66,7 +75,9 @@ export default function Inventory() {
 
       {!hasLiveData && <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-900">Showing sample inventory because the backend could not be reached. Changes will fail until the API reconnects.</div>}
 
-      <div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Inventory sections">{TABS.map(([key, label, Icon]) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium ${tab === key ? 'border-brand-300 bg-brand-50 text-brand-800' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}><Icon size={15} />{label}</button>)}</div>
+      <div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Inventory sections">{TABS.map(([key, label, Icon]) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium ${tab === key ? 'border-brand-300 bg-brand-50 text-brand-800' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}><Icon size={15} />{label}{key === 'expiry' && expiryCount > 0 && <span className="rounded-full bg-red-600 px-1.5 text-[11px] font-bold leading-5 text-white" title="Lots expired or expiring within 3 days">{expiryCount}</span>}</button>)}</div>
+      {tab === 'expiry' && <ExpiryPanel onChanged={loadExpiryCount} />}
+      {tab === 'count' && <StockCountPanel onChanged={loadExpiryCount} />}
       {tab === 'ledger' && <LedgerPanel />}
       {tab === 'transfers' && <TransfersPanel />}
       {tab === 'wastage' && <WastagePanel />}
