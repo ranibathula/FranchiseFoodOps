@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from hashlib import pbkdf2_hmac
 from types import SimpleNamespace
 import module2
+import customer_agent
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv('FRANCHISE_DB_PATH', ROOT / 'franchiseops.db'))
@@ -631,3 +632,4 @@ def recommendations(user=Depends(current_user)):
     con.close(); return {'generatedAt':stamp(),'mode':'rules','signals':signals}
 
 module2.register(app,SimpleNamespace(db=db,rows=rows,require=require,scope=scope,allowed_branch_ids=allowed_branch_ids,current_user=current_user,model_data=model_data))
+customer_agent.register(app,SimpleNamespace(db=db,rows=rows,require=require,scope=scope,allowed_branch_ids=allowed_branch_ids,current_user=current_user,model_data=model_data))

@@ -1,11 +1,11 @@
 import { NavLink, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Store, Users, UtensilsCrossed, ShoppingBag, Settings, LogOut, X, MessageCircle, Boxes, CalendarDays, BarChart3, BellRing, Truck, Activity, TrendingUp } from 'lucide-react';
+import { LayoutDashboard, Store, Users, UtensilsCrossed, ShoppingBag, Settings, LogOut, X, MessageCircle, Boxes, CalendarDays, BarChart3, BellRing, Truck, Activity, TrendingUp, MessageSquareText } from 'lucide-react';
 import { NAV_ITEMS } from '../../data/roles';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import BrandLogo from '../ui/BrandLogo';
 
-const ICONS = { LayoutDashboard, Store, Users, UtensilsCrossed, ShoppingBag, Settings, MessageCircle, Boxes, CalendarDays, BarChart3, BellRing, Truck, Activity, TrendingUp };
+const ICONS = { LayoutDashboard, Store, Users, UtensilsCrossed, ShoppingBag, Settings, MessageCircle, Boxes, CalendarDays, BarChart3, BellRing, Truck, Activity, TrendingUp, MessageSquareText };
 const SECTIONS = ['Overview', 'Operations', 'People', 'Insights', 'System'];
 
 export default function Sidebar({ collapsed, mobileOpen, onClose }) {

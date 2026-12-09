@@ -98,3 +98,23 @@ Note: storage is SQLite, as in Module 1. The roadmap suggests MySQL; the SQL is 
 
 Upgrading an existing database is automatic: new tables and columns are added, lots are created from current stock, and the owner mapping is back-filled. Demo expiry dates and two past stock counts are seeded once (same `FRANCHISE_SEED_DEMO=0` switch).
 
+## Module 3 (started): Customer Agent
+
+A rule-based agent that reads ratings, reviews and complaints and raises **recommendations with evidence**. Open it from *Insights → Customer Agent* and press **Run analysis**.
+
+| Rule | Raised when |
+| --- | --- |
+| Rating drop | Average of the last 14 days is at least 0.5 below the 14 days before (needs 5+ responses in each) |
+| Recurring complaint | 3+ complaints in the same category at the same outlet within 14 days |
+| Low rating | 30-day average below 3.5 from 8+ responses |
+| Unanswered complaints | 2+ complaints still `New` after 3 days |
+
+How it follows the roadmap's safety rules:
+* **No invented numbers.** Every figure is computed in SQL/Python. The wording is a fixed template (`narrate()` in `backend/customer_agent.py`), so the same data gives the same text. If you later add Gemini, call it from `narrate()`: it receives only the finished recommendation and cannot change a figure.
+* **Evidence is stored** with each recommendation (counts, averages, date range, feedback ids, sample comments, recurring words) and shown on the card.
+* **The agent only recommends.** A Branch Manager (own outlet), Franchise Owner (own outlets) or Super Admin accepts or dismisses; it never edits business data.
+* **No nagging.** Re-running refreshes an open item instead of duplicating it, skips anything decided in the last 14 days, and marks items `Cleared` when the problem is gone.
+* **Audit trail.** Every run and every decision is written to `ai_action_logs` (visible to owners and admins on the page).
+
+API: `POST /api/agents/customer/run`, `GET /api/recommendations`, `PUT /api/recommendations/{id}`, `GET /api/agents/customer/summary`, `GET /api/agents/logs`. Tables: `ai_recommendations`, `ai_action_logs` (the same tables the other Module 3 agents will share). If a table with one of these names already exists with different columns, startup stops with a clear message instead of failing later.
+
