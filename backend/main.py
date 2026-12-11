@@ -12,6 +12,9 @@ from hashlib import pbkdf2_hmac
 from types import SimpleNamespace
 import module2
 import customer_agent
+import offers
+import reservations
+import outlet_time
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv('FRANCHISE_DB_PATH', ROOT / 'franchiseops.db'))
@@ -35,7 +38,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS branches(id TEXT PRIMARY KEY,name TEXT NOT NULL,short TEXT,code TEXT NOT NULL UNIQUE,city TEXT NOT NULL,address TEXT NOT NULL,phone TEXT NOT NULL,manager TEXT NOT NULL,status TEXT NOT NULL,revenue REAL NOT NULL DEFAULT 0,orders INTEGER NOT NULL DEFAULT 0,rating REAL NOT NULL DEFAULT 0,opened TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,phone TEXT NOT NULL,role TEXT NOT NULL,branchId TEXT NOT NULL DEFAULT 'all',status TEXT NOT NULL,lastLogin TEXT NOT NULL DEFAULT 'Never',password_hash TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS menu_items(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL,price REAL NOT NULL,emoji TEXT,description TEXT,veg INTEGER NOT NULL,sold INTEGER NOT NULL DEFAULT 0,branches TEXT NOT NULL,available INTEGER NOT NULL DEFAULT 1,image TEXT NOT NULL DEFAULT '');
-    CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,customer TEXT NOT NULL,phone TEXT NOT NULL,branchId TEXT NOT NULL,type TEXT NOT NULL,payment TEXT NOT NULL,status TEXT NOT NULL,subtotal REAL NOT NULL,tax REAL NOT NULL,total REAL NOT NULL,date TEXT NOT NULL,FOREIGN KEY(branchId) REFERENCES branches(id));
+    CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,customer TEXT NOT NULL,phone TEXT NOT NULL,branchId TEXT NOT NULL,type TEXT NOT NULL,payment TEXT NOT NULL,status TEXT NOT NULL,subtotal REAL NOT NULL,tax REAL NOT NULL,total REAL NOT NULL,date TEXT NOT NULL,discount REAL NOT NULL DEFAULT 0,offer_id TEXT,offer_code TEXT,FOREIGN KEY(branchId) REFERENCES branches(id));
     CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id TEXT NOT NULL,itemId TEXT NOT NULL,name TEXT NOT NULL,price REAL NOT NULL,qty INTEGER NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS inventory_items(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL,quantity REAL NOT NULL DEFAULT 0,unit TEXT NOT NULL,minimum REAL NOT NULL DEFAULT 0,branchId TEXT NOT NULL,updated_at TEXT NOT NULL,FOREIGN KEY(branchId) REFERENCES branches(id));
@@ -50,6 +53,9 @@ def init_db():
     CREATE TABLE IF NOT EXISTS attendance_records(id TEXT PRIMARY KEY,employee_id TEXT NOT NULL,branchId TEXT NOT NULL,attendance_date TEXT NOT NULL,status TEXT NOT NULL,check_in TEXT NOT NULL DEFAULT '',check_out TEXT NOT NULL DEFAULT '',updated_by TEXT,updated_at TEXT NOT NULL,UNIQUE(employee_id,attendance_date),FOREIGN KEY(employee_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(branchId) REFERENCES branches(id),FOREIGN KEY(updated_by) REFERENCES users(id) ON DELETE SET NULL);
     CREATE TABLE IF NOT EXISTS alert_states(user_id TEXT NOT NULL,alert_id TEXT NOT NULL,is_read INTEGER NOT NULL DEFAULT 0,is_dismissed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(user_id,alert_id),FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
     ''')
+    order_cols={r[1] for r in con.execute('PRAGMA table_info(orders)')}
+    for col,ddl in (('discount','REAL NOT NULL DEFAULT 0'),('offer_id','TEXT'),('offer_code','TEXT')):
+        if col not in order_cols: con.execute(f'ALTER TABLE orders ADD COLUMN {col} {ddl}')
     if con.execute('SELECT COUNT(*) FROM branches').fetchone()[0]==0:
         from seed_data import BRANCHES, MENU, USERS
         con.executemany('INSERT INTO branches VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',[(b['id'],b['name'],b.get('short'),b['code'],b['city'],b['address'],b['phone'],b['manager'],b['status'],b['revenue'],b['orders'],b['rating'],b['opened']) for b in BRANCHES])
@@ -59,7 +65,7 @@ def init_db():
         from seed_data import ORDERS
         for o in ORDERS:
             lines=o['lines']; subtotal=sum(x['price']*x['qty'] for x in lines); tax=round(subtotal*.05,2); oid=o['id']
-            con.execute('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?)',(oid,o['customer'],o['phone'],o['branchId'],o['type'],o['payment'],o['status'],subtotal,tax,subtotal+tax,o['date']))
+            con.execute('INSERT INTO orders(id,customer,phone,branchId,type,payment,status,subtotal,tax,total,date) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(oid,o['customer'],o['phone'],o['branchId'],o['type'],o['payment'],o['status'],subtotal,tax,subtotal+tax,o['date']))
             con.executemany('INSERT INTO order_items(order_id,itemId,name,price,qty) VALUES(?,?,?,?,?)',[(oid,x['itemId'],x['name'],x['price'],x['qty']) for x in lines])
         con.commit()
     if con.execute('SELECT COUNT(*) FROM inventory_items').fetchone()[0]==0:
@@ -83,7 +89,7 @@ class BranchIn(BaseModel): name:str=Field(min_length=2,max_length=120); short:st
 class MenuIn(BaseModel): name:str=Field(min_length=2,max_length=120); category:str=Field(min_length=2,max_length=80); price:float=Field(ge=0,le=100000); emoji:str='🍽️'; description:str=Field(default='',max_length=500); veg:bool=True; sold:int=Field(default=0,ge=0); branches:list[str]; available:bool=True; image:str=Field(default='',max_length=2000)
 class UserIn(BaseModel): name:str=Field(min_length=2,max_length=120); email:str=Field(pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$'); phone:str=Field(min_length=7,max_length=20); role:Literal['Super Admin','Franchise Owner','Branch Manager','Staff']; branchId:str='all'; status:Literal['Active','On leave','Inactive']='Active'; password:str=Field(default='demo1234',min_length=8,max_length=128)
 class OrderLine(BaseModel): itemId:str; name:str=Field(min_length=1,max_length=120); price:float=Field(ge=0); qty:int=Field(gt=0,le=100)
-class OrderIn(BaseModel): customer:str=Field(min_length=2,max_length=120); phone:str=Field(min_length=7,max_length=20); branchId:str; type:Literal['Dine-in','Takeaway','Delivery']; payment:Literal['Cash','Card','UPI']; lines:list[OrderLine]
+class OrderIn(BaseModel): customer:str=Field(min_length=2,max_length=120); phone:str=Field(min_length=7,max_length=20); branchId:str; type:Literal['Dine-in','Takeaway','Delivery']; payment:Literal['Cash','Card','UPI']; lines:list[OrderLine]; offerCode:str|None=Field(default=None,max_length=20)
 class StatusIn(BaseModel): status:str=Field(min_length=2,max_length=20)
 class QuestionIn(BaseModel): question:str=Field(min_length=2,max_length=500)
 class InventoryIn(BaseModel): name:str=Field(min_length=2,max_length=120); category:str=Field(min_length=2,max_length=80); quantity:float=Field(ge=0); unit:str=Field(min_length=1,max_length=20); minimum:float=Field(ge=0); branchId:str
@@ -367,14 +373,22 @@ def add_order(body:OrderIn,user=Depends(current_user)):
     if not body.lines: raise HTTPException(400,'At least one item is required')
     if len(body.lines)>50: raise HTTPException(400,'An order cannot contain more than 50 lines')
     con=db(); con.execute('BEGIN IMMEDIATE')
-    ids=[line.itemId for line in body.lines]; placeholders=','.join('?' for _ in ids); available={r['id']:r for r in con.execute(f'SELECT id,name,price,branches,available FROM menu_items WHERE id IN ({placeholders})',ids)}
-    lines=[]; subtotal=0
+    ids=[line.itemId for line in body.lines]; placeholders=','.join('?' for _ in ids); available={r['id']:r for r in con.execute(f'SELECT id,name,price,category,branches,available FROM menu_items WHERE id IN ({placeholders})',ids)}
+    lines=[]; priced=[]; subtotal=0
     for line in body.lines:
         item=available.get(line.itemId)
         if not item or not item['available'] or body.branchId not in json.loads(item['branches']): con.rollback(); con.close(); raise HTTPException(400,f'{line.name} is unavailable at this branch')
-        price=item['price']; lines.append((line.itemId,item['name'],price,line.qty)); subtotal+=price*line.qty
-    tax=round(subtotal*.05,2); total=round(subtotal+tax,2); seq=con.execute("SELECT COALESCE(MAX(CAST(substr(id,9) AS INTEGER)),1000)+1 FROM orders WHERE id LIKE 'FO-%'").fetchone()[0]; order_id=f'FO-{datetime.now().strftime("%y%m")}-{seq}'; when=stamp()
-    con.execute('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?)',(order_id,body.customer,body.phone,body.branchId,body.type,body.payment,'Placed',subtotal,tax,total,when)); con.executemany('INSERT INTO order_items(order_id,itemId,name,price,qty) VALUES(?,?,?,?,?)',[(order_id,*line) for line in lines]); con.commit(); result={'id':order_id,'customer':body.customer,'phone':body.phone,'branchId':body.branchId,'type':body.type,'payment':body.payment,'status':'Placed','subtotal':subtotal,'tax':tax,'total':total,'date':when,'lines':[{'itemId':x[0],'name':x[1],'price':x[2],'qty':x[3]} for x in lines]}; con.close(); return result
+        price=item['price']; lines.append((line.itemId,item['name'],price,line.qty)); priced.append({'itemId':line.itemId,'price':price,'qty':line.qty,'category':item['category']}); subtotal+=price*line.qty
+    discount=0; offer=None
+    if body.offerCode and body.offerCode.strip():
+        offer=offers.get_offer(con,body.offerCode)
+        if not offer: con.rollback(); con.close(); raise HTTPException(422,'That offer code does not exist')
+        try: discount=offers.evaluate(con,offer,body.branchId,body.type,priced,body.phone,outlet_time.now_local())['discount']
+        except offers.OfferError as error: con.rollback(); con.close(); raise HTTPException(422,error.reason)
+    taxable=round(subtotal-discount,2); tax=round(taxable*.05,2); total=round(taxable+tax,2); seq=con.execute("SELECT COALESCE(MAX(CAST(substr(id,9) AS INTEGER)),1000)+1 FROM orders WHERE id LIKE 'FO-%'").fetchone()[0]; order_id=f'FO-{datetime.now().strftime("%y%m")}-{seq}'; when=stamp()
+    con.execute('INSERT INTO orders(id,customer,phone,branchId,type,payment,status,subtotal,tax,total,date,discount,offer_id,offer_code) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(order_id,body.customer,body.phone,body.branchId,body.type,body.payment,'Placed',subtotal,tax,total,when,discount,offer['id'] if offer else None,offer['code'] if offer else None))
+    if offer: offers.record_redemption(con,offer,order_id,body.branchId,body.phone,discount,when)
+    con.executemany('INSERT INTO order_items(order_id,itemId,name,price,qty) VALUES(?,?,?,?,?)',[(order_id,*line) for line in lines]); con.commit(); result={'id':order_id,'customer':body.customer,'phone':body.phone,'branchId':body.branchId,'type':body.type,'payment':body.payment,'status':'Placed','subtotal':subtotal,'discount':discount,'offer_code':offer['code'] if offer else None,'tax':tax,'total':total,'date':when,'lines':[{'itemId':x[0],'name':x[1],'price':x[2],'qty':x[3]} for x in lines]}; con.close(); return result
 @app.patch('/api/orders/{order_id}/status')
 def set_status(order_id:str,body:StatusIn,user=Depends(current_user)):
     if body.status not in {'Placed','Preparing','Ready','Completed','Cancelled'}: raise HTTPException(400,'Invalid order status')
@@ -633,3 +647,5 @@ def recommendations(user=Depends(current_user)):
 
 module2.register(app,SimpleNamespace(db=db,rows=rows,require=require,scope=scope,allowed_branch_ids=allowed_branch_ids,current_user=current_user,model_data=model_data))
 customer_agent.register(app,SimpleNamespace(db=db,rows=rows,require=require,scope=scope,allowed_branch_ids=allowed_branch_ids,current_user=current_user,model_data=model_data))
+offers.register(app,SimpleNamespace(db=db,rows=rows,require=require,scope=scope,allowed_branch_ids=allowed_branch_ids,current_user=current_user,model_data=model_data))
+reservations.register(app,SimpleNamespace(db=db,rows=rows,require=require,scope=scope,allowed_branch_ids=allowed_branch_ids,current_user=current_user,model_data=model_data))

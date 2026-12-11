@@ -161,7 +161,7 @@ def seed_module2(con):
                 seq += 1
                 oid = f'FO-{day:%y%m}-{seq}'
                 status = 'Cancelled' if rng.random() < 0.04 else 'Completed'
-                con.execute('INSERT OR IGNORE INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                con.execute('INSERT OR IGNORE INTO orders(id,customer,phone,branchId,type,payment,status,subtotal,tax,total,date) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                             (oid, rng.choice(['Aarav Patil', 'Sneha Hegde', 'Kiran Naik', 'Divya Bhat', 'Rahul Joshi', 'Pooja Shenoy', 'Anjali Desai', 'Karthik Murthy']),
                              f'98{rng.randrange(10000000, 99999999)}', b, rng.choice(['Dine-in', 'Takeaway', 'Delivery']), rng.choice(['UPI', 'Card', 'Cash']),
                              status, subtotal, tax, round(subtotal + tax, 2), when.isoformat()))

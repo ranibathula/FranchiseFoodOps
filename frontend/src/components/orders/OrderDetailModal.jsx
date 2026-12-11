@@ -31,6 +31,7 @@ export default function OrderDetailModal({ order, onClose, onStatus }) {
             <tbody className="divide-y divide-slate-100">{order.lines.map((l) => <tr key={l.itemId}><td className="td">{l.name}</td><td className="td text-right">{l.qty}</td><td className="td text-right">{fmtINR(l.price)}</td><td className="td text-right font-medium">{fmtINR(l.qty * l.price)}</td></tr>)}</tbody></table>
           <div className="space-y-1 border-t border-slate-200 bg-slate-50 px-4 py-3 text-sm">
             <p className="flex justify-between"><span className="text-slate-500">Subtotal</span>{fmtINR(order.subtotal)}</p>
+            {order.discount > 0 && <p className="flex justify-between text-emerald-700"><span>Discount{order.offer_code ? ` (${order.offer_code})` : ''}</span>-{fmtINR(order.discount)}</p>}
             <p className="flex justify-between"><span className="text-slate-500">GST ({TAX_RATE * 100}%)</span>{fmtINR(order.tax)}</p>
             <p className="flex justify-between text-base font-bold"><span>Total</span><span className="text-brand-700">{fmtINR(order.total)}</span></p>
           </div>

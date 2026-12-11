@@ -139,6 +139,7 @@ export default function Performance() {
           <Kpi icon={ShoppingBag} tone="bg-sky-50 text-sky-600" label="Orders" value={k.orders.toLocaleString('en-IN')} delta={k.delta.orders} hint={`Avg order ${fmtINR(k.avgOrderValue)}`} />
         </div>
 
+        {k.discounts > 0 && <p className="mt-3 text-sm text-slate-600">Discounts given in this period: <b className="text-slate-900">{fmtINR(k.discounts)}</b> ({Math.round((k.discounts / (k.netSales + k.discounts)) * 100)}% of sales before discounts). Net sales above are after discounts. <Link to="/offers" className="font-semibold text-brand-700 hover:underline">See offers</Link></p>}
         <div className="mt-6 grid gap-6 xl:grid-cols-3">
           <section className="card xl:col-span-2">
             <div className="border-b border-slate-100 px-5 py-4"><h2 className="font-semibold">Sales, expenses and profit</h2><p className="text-xs text-slate-500">{periodLabel}</p></div>

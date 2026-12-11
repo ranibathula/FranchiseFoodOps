@@ -15,6 +15,8 @@ import Inventory from '../pages/Inventory';
 import Analytics from '../pages/Analytics';
 import Performance from '../pages/Performance';
 import CustomerAgent from '../pages/CustomerAgent';
+import Offers from '../pages/Offers';
+import Reservations from '../pages/Reservations';
 import Alerts from '../pages/Alerts';
 import Supply from '../pages/Supply';
 import Monitoring from '../pages/Monitoring';
@@ -60,6 +62,8 @@ export default function AppRoutes() {
         <Route path="inventory" element={<Guard k="inventory"><Inventory /></Guard>} />
         <Route path="supply" element={<Guard k="supply"><Supply /></Guard>} />
         <Route path="customer-agent" element={<Guard k="customer_agent"><CustomerAgent /></Guard>} />
+        <Route path="offers" element={<Guard k="offers"><Offers /></Guard>} />
+        <Route path="reservations" element={<Guard k="reservations"><Reservations /></Guard>} />
         <Route path="performance" element={<Guard k="performance"><Performance /></Guard>} />
         <Route path="analytics" element={<Guard k="analytics"><Analytics /></Guard>} />
         <Route path="alerts" element={<Guard k="alerts"><Alerts /></Guard>} />

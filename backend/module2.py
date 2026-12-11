@@ -256,11 +256,11 @@ def collect_daily(con, branch_ids, start, end):
     args = [*branch_ids, start.isoformat(), end.isoformat()]
 
     def cell(branch, day):
-        return data.setdefault((branch, day), {'orders': 0, 'net': 0.0, 'gross': 0.0, 'expenses': 0.0, 'waste': 0.0,
+        return data.setdefault((branch, day), {'orders': 0, 'net': 0.0, 'gross': 0.0, 'disc': 0.0, 'expenses': 0.0, 'waste': 0.0,
                                                'fb_n': 0, 'fb_sum': 0, 'complaints': 0})
-    for r in con.execute(f'''SELECT branchId,substr(date,1,10) d,COUNT(*) n,SUM(subtotal) s,SUM(total) g FROM orders
+    for r in con.execute(f'''SELECT branchId,substr(date,1,10) d,COUNT(*) n,SUM(subtotal-discount) s,SUM(total) g,SUM(discount) x FROM orders
             WHERE branchId IN ({marks}) AND status!='Cancelled' AND substr(date,1,10) BETWEEN ? AND ? GROUP BY branchId,d''', args):
-        c = cell(r['branchId'], r['d']); c['orders'] += r['n']; c['net'] += r['s'] or 0; c['gross'] += r['g'] or 0
+        c = cell(r['branchId'], r['d']); c['orders'] += r['n']; c['net'] += r['s'] or 0; c['gross'] += r['g'] or 0; c['disc'] += r['x'] or 0
     for r in con.execute(f'''SELECT branchId,spent_on d,SUM(amount) a FROM expenses
             WHERE branchId IN ({marks}) AND spent_on BETWEEN ? AND ? GROUP BY branchId,d''', args):
         cell(r['branchId'], r['d'])['expenses'] += r['a'] or 0
@@ -274,7 +274,7 @@ def collect_daily(con, branch_ids, start, end):
 
 
 def aggregate(data, branch_ids, first, last):
-    total = {'orders': 0, 'net': 0.0, 'gross': 0.0, 'expenses': 0.0, 'waste': 0.0, 'fb_n': 0, 'fb_sum': 0, 'complaints': 0}
+    total = {'orders': 0, 'net': 0.0, 'gross': 0.0, 'disc': 0.0, 'expenses': 0.0, 'waste': 0.0, 'fb_n': 0, 'fb_sum': 0, 'complaints': 0}
     ids = set(branch_ids)
     first_key, last_key = first.isoformat(), last.isoformat()
     for (branch, day), c in data.items():
@@ -291,7 +291,7 @@ def money(value):
 def summarize(total):
     profit = total['net'] - total['expenses']
     return {
-        'netSales': money(total['net']), 'grossSales': money(total['gross']), 'expenses': money(total['expenses']),
+        'netSales': money(total['net']), 'grossSales': money(total['gross']), 'discounts': money(total['disc']), 'expenses': money(total['expenses']),
         'profit': money(profit), 'margin': round(profit / total['net'] * 100, 1) if total['net'] else None,
         'orders': total['orders'], 'avgOrderValue': money(total['net'] / total['orders']) if total['orders'] else 0,
         'wastageCost': money(total['waste']),
@@ -722,7 +722,7 @@ def register(app, d):
             stocktake = {'counts': r['n'], 'netVarianceValue': money(r['net']), 'shrinkValue': money(-r['shrink'])}
         con.close()
         return {'range': period, 'expiry': {**expiry_summary(exp_rows), 'items': exp_rows[:8]}, 'stocktake': stocktake, 'from': start.isoformat(), 'to': today.isoformat(), 'generatedAt': now(), 'scope': ids,
-                'definitions': {'netSales': 'Order subtotal excluding GST, cancelled orders removed', 'profit': 'Net sales minus recorded expenses (purchases are expensed when stock is received)'},
+                'definitions': {'netSales': 'Order subtotal after discounts, excluding GST, cancelled orders removed', 'profit': 'Net sales minus recorded expenses (purchases are expensed when stock is received)'},
                 'kpis': {**kpis, 'openComplaints': open_complaints, 'lowStockCount': len(low_rows)}, 'series': series, 'branches': comparison,
                 'topItems': top, 'expenseBreakdown': categories, 'lowStock': low_stock, 'targets': target_summary}
 

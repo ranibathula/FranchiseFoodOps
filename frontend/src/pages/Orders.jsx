@@ -36,7 +36,7 @@ export default function Orders() {
     if (s === 'Cancelled') { setCancel(o); return; }
     setOrderStatus(o.id, s); toast.success(`${o.id} marked as ${s}.`);
   };
-  const create = (data) => { const o = addOrder(data); setCreating(false); toast.success(`Order ${o.id} placed successfully.`); };
+  const create = async (data) => { const o = await addOrder(data); setCreating(false); toast.success(`Order ${o.id} placed successfully.`); };
 
   return (
     <>
@@ -60,7 +60,7 @@ export default function Orders() {
                 <td className="td"><p>{o.customer}</p><p className="text-xs text-slate-400">{o.type} · {o.payment}</p></td>
                 <td className="td text-slate-600">{bName(o.branchId)}</td>
                 <td className="td text-slate-600"><p className="max-w-[220px] truncate">{o.lines.map((line) => `${line.qty}× ${line.name}`).join(', ')}</p><p className="text-xs text-slate-400">{o.lines.reduce((s, l) => s + l.qty, 0)} items</p></td>
-                <td className="td font-semibold">{fmtINR(o.total)}</td>
+                <td className="td font-semibold">{fmtINR(o.total)}{o.offer_code && <span title={`Offer ${o.offer_code}: ${fmtINR(o.discount)} off`} className="ml-2 rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">{o.offer_code}</span>}</td>
                 <td className="td"><select value={o.status} onChange={(e) => change(o, e.target.value)} className={`cursor-pointer rounded-full border-0 py-1 pl-3 pr-7 text-xs font-semibold outline-none ${SELECT[o.status]}`}>{STATUSES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select></td>
                 <td className="td text-xs text-slate-500"><p>{fmtDate(o.date)}</p><p className="mt-0.5 text-[11px] text-slate-400">{new Date(o.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</p></td>
                 <td className="td"><button className="icon-btn" title="View details" onClick={() => setViewId(o.id)}><Eye size={16} /></button></td>

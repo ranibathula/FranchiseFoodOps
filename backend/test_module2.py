@@ -120,7 +120,7 @@ def test_net_sales_exclude_gst_and_cancelled(admin):
     con = main.db()
     from datetime import timedelta
     start = (main.module2.today_utc() - timedelta(days=6)).isoformat()
-    expected = con.execute("SELECT COALESCE(SUM(subtotal),0) FROM orders WHERE branchId='b1' AND status!='Cancelled' AND substr(date,1,10)>=?", (start,)).fetchone()[0]
+    expected = con.execute("SELECT COALESCE(SUM(subtotal-discount),0) FROM orders WHERE branchId='b1' AND status!='Cancelled' AND substr(date,1,10)>=?", (start,)).fetchone()[0]
     con.close()
     assert data['kpis']['netSales'] == pytest.approx(expected, abs=0.05)
     assert data['kpis']['grossSales'] > data['kpis']['netSales']

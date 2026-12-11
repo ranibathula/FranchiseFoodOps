@@ -118,3 +118,28 @@ How it follows the roadmap's safety rules:
 
 API: `POST /api/agents/customer/run`, `GET /api/recommendations`, `PUT /api/recommendations/{id}`, `GET /api/agents/customer/summary`, `GET /api/agents/logs`. Tables: `ai_recommendations`, `ai_action_logs` (the same tables the other Module 3 agents will share). If a table with one of these names already exists with different columns, startup stops with a clear message instead of failing later.
 
+## Offers & Discount Management
+
+*Offers & Discounts* (Super Admin and Franchise Owner create; Branch Managers can view the offers valid at their outlet).
+
+* An offer has a **code**, a percentage or flat amount, an optional **maximum discount** and **minimum order**, and can be limited to the whole order, menu categories or specific items, to chosen outlets, order types, days of the week, a time window (happy hour), a date range, a **total-use limit** and a **per-customer limit** (tracked by phone number).
+* **Staff never type a discount.** At billing they pick an offer from a list (best saving first, with "add ₹120 more to qualify" hints) or enter a code. The **server** prices the items from the database and works out the discount.
+* The offer is **checked again inside the transaction that saves the order**, so a limit cannot be beaten by two people redeeming at once and a client cannot send its own amount. One offer per order. GST is charged on the price **after** discount.
+* Cancelled orders give their use back. Each offer reports uses, discount given and sales; recent uses show masked phone numbers.
+* Offers that have been used cannot be deleted (pause them instead) and their code is locked. An offer's state (Live, Scheduled, Paused, Expired, Exhausted) is worked out from its dates and usage, never stored.
+* **Net sales on the Performance page are after discounts**, and the page shows total discounts given.
+* API: `GET/POST /api/offers`, `PUT/DELETE /api/offers/{id}`, `PATCH /api/offers/{id}/status`, `GET /api/offers/{id}/redemptions`, `POST /api/offers/applicable`; `POST /api/orders` accepts `offerCode`.
+
+## Table Reservation Management
+
+*Reservations* (all roles at their own outlet; Branch Managers and above edit tables and opening hours).
+
+* **A table can never be double-booked.** Overlaps are checked inside one database transaction, so two staff booking the last table at the same moment cannot both succeed (there is a test that fires simultaneous requests).
+* If no table is chosen, the **smallest table that fits** is assigned. A full slot answers with nearby free times. Bookings that end exactly when the next begins are allowed.
+* Bookings must fall within opening hours and the booking window, and not in the past. **"Now" is the outlet's local time** (`FRANCHISE_TZ`, default `Asia/Kolkata`), and the page asks the server for it, so the browser's timezone never matters.
+* Lifecycle: *Confirmed → Seated → Completed*, or *Confirmed → Cancelled / No-show*. A party can be seated up to 30 minutes early, a no-show can be recorded after a 15-minute grace period, a table that is still occupied cannot be re-seated, and finishing early frees the table.
+* The **floor timeline** shows each table as a row with bookings as blocks across the day (click an empty stretch to start a booking), plus a list view, next arrivals, table utilisation, no-show and cancellation rates, and busiest hours.
+* API: `GET/POST /api/reservations`, `PUT /api/reservations/{id}`, `POST /api/reservations/{id}/status`, `GET /api/reservations/availability`, `GET /api/reservations/summary`, `GET/POST/PUT/DELETE /api/dining-tables`, `GET/PUT /api/reservation-settings/{branchId}`.
+
+Demo data for both (offers with past redemptions; tables, opening hours and a month of bookings) is added once on first start; set `FRANCHISE_SEED_DEMO=0` to skip it. Existing databases are upgraded automatically (new columns are added to `orders`; nothing is deleted).
+
